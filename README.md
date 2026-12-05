@@ -1,24 +1,70 @@
 # SnipStax (SnipStack OCR)
 
+[![PyPI version](https://img.shields.io/pypi/v/snipstax?label=PyPI&color=3775A9)](https://pypi.org/project/snipstax/)
+[![Python Versions](https://img.shields.io/pypi/pyversions/snipstax)](https://pypi.org/project/snipstax/)
 [![CI Build](https://github.com/johnjg75dev/SnipStax/actions/workflows/ci.yml/badge.svg)](https://github.com/johnjg75dev/SnipStax/actions/workflows/ci.yml)
 [![Release Build](https://github.com/johnjg75dev/SnipStax/actions/workflows/release.yml/badge.svg)](https://github.com/johnjg75dev/SnipStax/actions/workflows/release.yml)
-[![Latest Release](https://img.shields.io/github/v/release/johnjg75dev/SnipStax?label=Latest%20Release&color=0284c7)](https://github.com/johnjg75dev/SnipStax/releases/latest)
-[![Pre-releases](https://img.shields.io/github/v/release/johnjg75dev/SnipStax?include_prereleases&label=Latest%20Pre-release&color=7c3aed)](https://github.com/johnjg75dev/SnipStax/releases)
-[![Total Downloads](https://img.shields.io/github/downloads/johnjg75dev/SnipStax/total?label=Downloads&color=16a34a)](https://github.com/johnjg75dev/SnipStax/releases)
+[![Latest Release](https://img.shields.io/github/v/release/johnjg75dev/SnipStax?label=GitHub%20Release&color=0284c7)](https://github.com/johnjg75dev/SnipStax/releases/latest)
+[![Pre-releases](https://img.shields.io/github/v/release/johnjg75dev/SnipStax?include_prereleases&label=Pre-release&color=7c3aed)](https://github.com/johnjg75dev/SnipStax/releases)
+[![GitHub Downloads](https://img.shields.io/github/downloads/johnjg75dev/SnipStax/total?label=GitHub%20Downloads&color=16a34a)](https://github.com/johnjg75dev/SnipStax/releases)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4)
-[![License](https://img.shields.io/github/license/johnjg75dev/SnipStax)](LICENSE)
+[![License](https://img.shields.io/github/license/johnjg75dev/SnipStax)](https://github.com/johnjg75dev/SnipStax/blob/main/LICENSE)
 
-**[Latest Stable Release](https://github.com/johnjg75dev/SnipStax/releases/latest)** • **[All Releases & Alpha/Beta Builds](https://github.com/johnjg75dev/SnipStax/releases)** • **[Release Pipeline Runs](https://github.com/johnjg75dev/SnipStax/actions/workflows/release.yml)** • **[CI Preview Builds](https://github.com/johnjg75dev/SnipStax/actions/workflows/ci.yml)**
+**[PyPI Project](https://pypi.org/project/snipstax/)** • **[Latest Stable Release](https://github.com/johnjg75dev/SnipStax/releases/latest)** • **[All Releases & Alpha/Beta Builds](https://github.com/johnjg75dev/SnipStax/releases)** • **[Release Pipeline Runs](https://github.com/johnjg75dev/SnipStax/actions/workflows/release.yml)** • **[CI Preview Builds](https://github.com/johnjg75dev/SnipStax/actions/workflows/ci.yml)**
 
-A lightweight, background Windows system tray screenshot, **virtual paste-stack**, and **open-weight OCR** utility designed for `pythonw.exe`, portable `.exe`, or Windows `.msi` installation.
+A lightweight, background Windows system tray screenshot, **virtual paste-stack**, and **open-weight OCR** utility—installable directly from **PyPI** (`pip install snipstax`) or via standalone Windows `.msi` / `.exe` packages.
 
 Capture directly to the clipboard with zero disk writes, queue multiple screenshots onto a smart stack that advances automatically on `Ctrl+V`, rewind pasted captures, or drag-select any screen region for instant local or remote AI OCR.
 
 ---
 
+## Quick Start (Install via PyPI)
+
+Requires **Windows 10 / 11** and **Python 3.10–3.13**:
+
+```powershell
+# 1. Core Tray App + Remote OCR Endpoints (smallest install):
+pip install snipstax
+
+# 2. OR Core + Fast Offline CPU OCR (RapidOCR ONNX, no GPU needed):
+pip install "snipstax[rapidocr]"
+
+# 3. OR Core + Local Open-Weight Hugging Face OCR VLMs:
+pip install "snipstax[vlm]"
+```
+*(Optional: For NVIDIA GPU acceleration with `snipstax[vlm]`, install the CUDA-enabled PyTorch wheel matching your driver from [pytorch.org](https://pytorch.org/get-started/locally/). Or use `pipx install "snipstax[rapidocr]"` to isolate it globally.)*
+
+### Launching
+```powershell
+snipstax             # Launches silently in the system tray (no console window)
+snipstax-console     # Launches with a console window attached for debugging
+pythonw -m snipstax  # Module invocation
+```
+To create a Windows Desktop shortcut: right-click the tray icon → **Settings → General & Folders → Create Desktop Shortcut**.
+
+---
+
+## Standalone Windows Downloads (No Python Required)
+
+Download prebuilt binaries from **[GitHub Releases](https://github.com/johnjg75dev/SnipStax/releases/latest)** *(or view Alpha/Beta builds on **[All Releases](https://github.com/johnjg75dev/SnipStax/releases)**)*. All release packages strip debug symbols (`*.pdb`), C++ headers, and non-runtime files and use maximum compression:
+
+| Variant | Packages Provided | Included OCR Support | Best For |
+|---|---|---|---|
+| **`core-remote`** | Portable `.exe` + **`.msi` Installer** | **Remote Endpoints only** (Ollama, vLLM, LM Studio, OpenRouter, OpenAI) | Fastest startup, smallest footprint |
+| **`rapidocr-cpu`** | Portable `.exe` + **`.msi` Installer** | **Offline RapidOCR (CPU ONNX)** + Remote Endpoints | Best standalone offline CPU OCR (no GPU needed) |
+| **`vlm-cpu`** | Ultra-compressed `.7z` + **`.msi` Installer** *(if <2 GiB)* | **PyTorch CPU + All Local VLMs** + RapidOCR + Remote | Local HF OCR models without an NVIDIA GPU |
+| **`vlm-cuda-cu128`** | Ultra-compressed `.7z` *(split `.7z.001` if >2 GiB)* | **PyTorch CUDA 12.8 + All Local VLMs** + RapidOCR + Remote | Full NVIDIA GPU acceleration *(extract with 7-Zip)* |
+
+> **Notes:**
+> - **`.msi` Installers** install to `C:\Program Files\SnipStack OCR\`, add Start Menu & Desktop shortcuts, and support in-place upgrades.
+> - **Local Hugging Face VLM weights** download on first use to `%USERPROFILE%\.cache\huggingface\`.
+> - **Checksums:** Every release includes `SHA256SUMS.txt` to verify downloads.
+
+---
+
 ## Features
 
-- **Console-Free Tray Application:** Runs silently via `pythonw.exe`, portable `.exe`, or installed via `.msi` with single-instance protection, dynamic tray stack counter badge, and focus-safe corner toast notifications (`WS_EX_NOACTIVATE`).
+- **Console-Free Tray Application:** Runs silently via `snipstax`, `pythonw -m snipstax`, portable `.exe`, or `.msi` with single-instance protection, dynamic tray stack counter badge, and focus-safe corner toast notifications (`WS_EX_NOACTIVATE`).
 - **Direct-to-Clipboard Captures (No Disk Write):**
   - **Fullscreen:** Capture the monitor under your cursor, primary monitor, or full virtual multi-monitor desktop straight to `CF_DIB`.
   - **Active Application Window:** Captures clean DWM visible window bounds (without invisible Windows drop-shadow margins).
@@ -34,89 +80,6 @@ Capture directly to the clipboard with zero disk writes, queue multiple screensh
   - Editable OCR Result popup with preview thumbnail, `.txt` export, clipboard sync, and one-click **Re-run with another model** on the same snip.
 - **Live Settings & Hotkey Recorder:**
   - Configure folders, formats (`PNG`/`JPEG`), stack order, paste delay, OCR models, and bind custom hotkeys with a point-and-press recorder.
-  - Includes a built-in **Create Desktop Shortcut** button.
-
----
-
-## Downloads & Release Variants
-
-Download the latest version from **[Releases](https://github.com/johnjg75dev/SnipStax/releases/latest)** *(or view Alpha/Beta builds on **[All Releases](https://github.com/johnjg75dev/SnipStax/releases)**)*. All release packages strip debug symbols (`*.pdb`), C++ headers, and non-runtime files and use maximum compression:
-
-| Variant | Packages Provided | Included OCR Support | Best For |
-|---|---|---|---|
-| **`core-remote`** | Portable `.exe` + **`.msi` Installer** | **Remote Endpoints only** (Ollama, vLLM, LM Studio, OpenRouter, OpenAI) | Fastest startup, smallest footprint |
-| **`rapidocr-cpu`** | Portable `.exe` + **`.msi` Installer** | **Offline RapidOCR (CPU ONNX)** + Remote Endpoints | Best all-around offline CPU OCR (no GPU needed) |
-| **`vlm-cpu`** | Ultra-compressed `.7z` + **`.msi` Installer** *(if <2 GiB)* | **PyTorch CPU + All Local VLMs** + RapidOCR + Remote | Local HF OCR models without an NVIDIA GPU |
-| **`vlm-cuda-cu128`** | Ultra-compressed `.7z` *(split `.7z.001` if >2 GiB)* | **PyTorch CUDA 12.8 + All Local VLMs** + RapidOCR + Remote | Full NVIDIA GPU acceleration *(extract with 7-Zip)* |
-
-> **Notes:**
-> - **`.msi` Installers** install to `C:\Program Files\SnipStack OCR\`, add Start Menu & Desktop shortcuts, and support in-place upgrades.
-> - **Local Hugging Face VLM weights** download on first use to `%USERPROFILE%\.cache\huggingface\`.
-> - **Checksums:** Every release includes `SHA256SUMS.txt` to verify downloads.
-
----
-
-## Repository Structure
-
-```text
-.
-├── .github/
-│   └── workflows/
-│       ├── ci.yml                # Fast PR/commit compile check & preview EXEs
-│       └── release.yml           # Bitwise multi-variant builds, WiX MSI & GitHub Release
-├── src/
-│   └── main.py                   # Main tray app, snip overlay, virtual stack & OCR engine
-├── build_exe.py                  # Interactive local EXE builder with auto-venv management
-├── release_manager.py            # Interactive versioning, bitwise tag selector & git release GUI
-├── requirements.txt
-├── requirements-rapidocr.txt
-├── requirements-vlm.txt
-├── .gitignore
-├── LICENSE
-└── README.md
-```
-
----
-
-## Running from Source (`pythonw.exe`)
-
-1. **Install dependencies** (Python 3.10–3.13 recommended):
-   ```powershell
-   # Core + Remote OCR only:
-   pip install -r requirements.txt
-
-   # OR Core + Fast Offline CPU OCR (RapidOCR):
-   pip install -r requirements-rapidocr.txt
-
-   # OR Core + Local Hugging Face VLMs:
-   pip install -r requirements-vlm.txt
-   ```
-   *(For NVIDIA GPU acceleration with local VLMs, install the CUDA-enabled PyTorch wheel matching your driver from [pytorch.org](https://pytorch.org/get-started/locally/).)*
-
-2. **Launch silently in the background:**
-   ```powershell
-   pythonw src\main.py
-   ```
-3. **Create a Desktop Shortcut:** Right-click the tray icon → **Settings → General & Folders → Create Desktop Shortcut (pythonw)**.
-
----
-
-## Building Locally & Cutting Releases
-
-### Local Executable Builder
-```powershell
-python build_exe.py
-```
-Creates isolated per-tier virtual environments in `.build_venvs/` and outputs compiled binaries to `dist/`.
-
-### Interactive Release & Bitwise Workflow Manager
-```powershell
-python release_manager.py        # GUI with checkboxes
-python release_manager.py --cli  # Terminal mode
-```
-- **Version Stage Digit:** `0` = Alpha (Pre-release), `1` = Beta (Pre-release), `2` = Release (Stable, default).
-- **Bitwise Build Suffix (`-b<mask>`):** Select any subset of the 4 GitHub Actions builds (`0` = none, `1` = `core-remote`, `2` = `rapidocr-cpu`, `4` = `vlm-cpu`, `8` = `vlm-cuda-cu128`, `15` or omitted = all 4 builds).
-  - Example: `SnipStax-v1.2.2-b3` builds only `core-remote` + `rapidocr-cpu` (`1 + 2 = 3`).
 
 ---
 
@@ -145,6 +108,21 @@ All shortcuts are customizable in **Tray Icon → Settings → Hotkeys** (or cle
 
 ---
 
+## How the Virtual Stack Works
+
+1. Capture multiple screenshots using any **`... -> Stack`** hotkey (`Fullscreen`, `Active Window`, or `Drag Region`).
+2. If **Save stack screenshots into a timestamped Session folder** is enabled, every shot is saved to:
+   ```text
+   <Base Save Folder>\Session_YYYY-MM-DD_HH-MM-SS\
+   ```
+3. The next screenshot in the stack (**top** in `LIFO`, **front** in `FIFO`) is automatically placed on your Windows clipboard.
+4. Paste normally with `Ctrl+V` (or `Shift+Insert`). After a brief configurable delay (`250 ms` default), the pasted item moves to **Pasted History** and the next screenshot is loaded onto the clipboard.
+5. When the stack reaches `0`, the clipboard is optionally cleared (and the next stack capture begins a fresh session).
+6. **Need to re-paste something?** Press `Ctrl+Alt+Z` (or use **Tray → Rewind** / **View Stack & History...**) to push popped items back onto the active stack and clipboard.
+7. **Copied normal text mid-session?** Because the stack tracks `GetClipboardSequenceNumber()`, pasting unrelated copied text will **not** pop your stack. Use **Tray → Restore Current Top to Clipboard** when you're ready to resume pasting screenshots.
+
+---
+
 ## Supported Open-Weight OCR Models & Endpoints
 
 Configure your backend in **Settings → OCR & Open-Weight Models**:
@@ -162,9 +140,45 @@ Configure your backend in **Settings → OCR & Open-Weight Models**:
 
 ---
 
+## Repository Structure
+
+```text
+.
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                # Fast PR/commit compile check & preview EXEs
+│       └── release.yml           # Bitwise multi-variant builds, WiX MSI & GitHub Release
+├── src/
+│   └── snipstax/
+│       ├── __init__.py           # Package version (__version__)
+│       ├── __main__.py           # Module entry point (pythonw -m snipstax)
+│       └── main.py               # Main tray app, snip overlay, virtual stack & OCR engine
+├── pyproject.toml                # PEP 621 / PEP 639 package config & gui-scripts entry points
+├── requirements.txt
+├── requirements-rapidocr.txt
+├── requirements-vlm.txt
+├── .gitignore
+├── LICENSE
+└── README.md
+```
+
+---
+
+## Development, Local Builds & Cutting Releases
+
+### Develop from Source
+```powershell
+git clone https://github.com/johnjg75dev/SnipStax.git
+cd SnipStax
+pip install -e ".[rapidocr]"
+snipstax
+```
+
+---
+
 ## Configuration, Logs & Troubleshooting
 
 - **Settings File:** `%APPDATA%\SnipStackOCR\settings.json`
-- **Log File:** `%LOCALAPPDATA%\SnipStackOCR\app.log` *(check here if running silently via `pythonw.exe` or `.exe`)*
-- **Windows Defender False Positives:** Unsigned PyInstaller `--onefile` executables using global keyboard hooks (`pynput`) can occasionally trigger heuristic warnings. Use the `.msi` installer, add a folder exclusion, or run from source.
+- **Log File:** `%LOCALAPPDATA%\SnipStackOCR\app.log` *(check here if running silently via `snipstax`, `pythonw.exe`, or `.exe`)*
+- **Windows Defender False Positives:** Unsigned PyInstaller `--onefile` executables using global keyboard hooks (`pynput`) can occasionally trigger heuristic warnings. Use `pip install snipstax`, the `.msi` installer, or add a folder exclusion.
 - **`PrintScreen` Hotkey:** Windows 11 reserves `PrintScreen` for the built-in Snipping Tool by default. Either keep the default `Ctrl+Alt+...` hotkeys or disable *"Use the Print screen key to open screen capture"* in **Windows Settings → Accessibility → Keyboard**.

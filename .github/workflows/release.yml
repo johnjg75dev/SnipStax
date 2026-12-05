@@ -183,16 +183,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Verify src/main.py & frozen shortcut compatibility
+      - name: Verify src/snipstax/main.py & frozen shortcut compatibility
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if (-not (Test-Path "src\main.py")) {
-            throw "Missing src\main.py in repository!"
+          if (-not (Test-Path "src/snipstax/main.py")) {
+            throw "Missing src/snipstax/main.py in repository!"
           }
           @'
           from pathlib import Path
-          p = Path("src/main.py")
+          p = Path("src/snipstax/main.py")
           txt = p.read_text(encoding="utf-8")
           if 'getattr(sys, "frozen", False)' not in txt and "getattr(sys, 'frozen', False)" not in txt:
               if Path("build_exe.py").exists():
@@ -201,7 +201,7 @@ jobs:
                   print(msg)
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m py_compile src/main.py
+          python -m py_compile src/snipstax/main.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create clean build venv, install deps & strip debug/dev bloat
@@ -272,7 +272,7 @@ jobs:
           $distDir = Join-Path $root "dist"
           $outDir = Join-Path $root "release_out"
           $iconFile = Join-Path $root "build\app.ico"
-          $entryFile = Join-Path $root "src\main.py"
+          $entryFile = Join-Path $root "src/snipstax/main.py"
 
           New-Item -ItemType Directory -Force -Path $workDir, $specDir, $distDir, $outDir | Out-Null
 

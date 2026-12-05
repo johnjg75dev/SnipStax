@@ -29,7 +29,7 @@ jobs:
           python-version: "3.12"
       - name: Compile-check Python scripts
         run: |
-          python -m py_compile src/main.py
+          python -m py_compile src/snipstax/main.py
           if [ -f build_exe.py ]; then
             python -m py_compile build_exe.py
           fi
@@ -79,7 +79,7 @@ jobs:
             "--hidden-import", "PIL._tkinter_finder",
             "--exclude-module", "torch", "--exclude-module", "torchvision",
             "--exclude-module", "transformers", "--exclude-module", "accelerate"
-          ) + $extraFlags + @("src\main.py")
+          ) + $extraFlags + @("src/snipstax/main.py")
 
           & $py @cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

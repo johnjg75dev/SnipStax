@@ -37,7 +37,39 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
 # ==============================================================================
-# 1. EARLY PYTHONW SAFETY: LOGGING, DPI AWARENESS & WINDOWS MESSAGEBOX
+# 1. ENTRY POINT: main() — Called by pip gui-scripts and desktop shortcuts
+# ==============================================================================
+
+def main() -> None:
+    global _SINGLE_INSTANCE_MUTEX
+    _setup_pythonw_stdio()
+    _enable_dpi_awareness()
+
+    _SINGLE_INSTANCE_MUTEX = _acquire_single_instance_mutex()
+    if _SINGLE_INSTANCE_MUTEX is None:
+        show_windows_messagebox(
+            APP_NAME,
+            f"{APP_NAME} is already running in the system tray.",
+            0x40,
+        )
+        return
+
+    try:
+        app = SnipStackApp()
+        app.run()
+    except Exception:
+        tb = traceback.format_exc()
+        log(f"Fatal startup error:\n{tb}")
+        show_windows_messagebox(f"{APP_NAME} - Fatal Error", tb, 0x10)
+        sys.exit(1)
+
+
+# _SINGLE_INSTANCE_MUTEX is now initialized inside main() only,
+# not at module import time. It starts as None and is set when main() runs.
+
+
+# ==============================================================================
+# 2. EARLY PYTHONW SAFETY: LOGGING, DPI AWARENESS & WINDOWS MESSAGEBOX
 # ==============================================================================
 
 APP_NAME = "SnipStack OCR"
@@ -74,7 +106,7 @@ def _setup_pythonw_stdio() -> None:
                 sys.stderr = devnull
 
 
-_setup_pythonw_stdio()
+log = None  # Will be set after _setup_pythonw_stdio; log calls use the module-level logger
 
 
 def log(msg: str) -> None:
@@ -119,33 +151,13 @@ def _enable_dpi_awareness() -> None:
         pass
 
 
-_enable_dpi_awareness()
+# _enable_dpi_awareness() is called inside main() only, not at module import time.
 
 
-def _acquire_single_instance_mutex():
-    """Prevent duplicate tray instances if shortcut is clicked twice."""
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-    kernel32.CreateMutexW.restype = wintypes.HANDLE
-    handle = kernel32.CreateMutexW(None, False, "Local\\SnipStackOCR_SingleInstance_Mutex_v1")
-    err = kernel32.GetLastError()
-    ERROR_ALREADY_EXISTS = 183
-    if err == ERROR_ALREADY_EXISTS:
-        return None
-    return handle
+# ==============================================================================
+# 3. CORE DEPENDENCY CHECK (friendly Windows popup under pythonw if missing)
+# ==============================================================================
 
-
-_SINGLE_INSTANCE_MUTEX = _acquire_single_instance_mutex()
-if _SINGLE_INSTANCE_MUTEX is None:
-    show_windows_messagebox(
-        APP_NAME,
-        f"{APP_NAME} is already running in the system tray.",
-        0x40,  # MB_ICONINFORMATION
-    )
-    sys.exit(0)
-
-
-# Core dependency check (friendly Windows popup under pythonw if missing)
 _MISSING_DEPS: List[str] = []
 try:
     import mss
@@ -174,12 +186,13 @@ if _MISSING_DEPS:
     show_windows_messagebox(f"{APP_NAME} - Missing Dependencies", msg, 0x10)
     sys.exit(1)
 
+
 import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, tt
 
 
 # ==============================================================================
-# 2. WIN32 CTYPES WRAPPERS (64-BIT SAFE)
+# 4. WIN32 CTYPES WRAPPERS (64-BIT SAFE)
 # ==============================================================================
 
 user32 = ctypes.windll.user32
@@ -195,7 +208,7 @@ kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
 kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-kernel32.GlobalUnlock.restype = wintypes.BOOL
+kernel32.GlobalUnlock.restype = ctypes.c_bool
 kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalFree.restype = wintypes.HGLOBAL
 
@@ -339,7 +352,7 @@ def set_clipboard_image(img: Image.Image) -> int:
         finally:
             user32.CloseClipboard()
 
-        return get_clipboard_seq()
+    return get_clipboard_seq()
 
 
 def set_clipboard_text(text: str) -> int:
@@ -371,7 +384,7 @@ def set_clipboard_text(text: str) -> int:
         finally:
             user32.CloseClipboard()
 
-        return get_clipboard_seq()
+    return get_clipboard_seq()
 
 
 def clear_clipboard() -> None:
@@ -515,25 +528,32 @@ def get_active_window_info(skip_shell_and_self: bool = False) -> Optional[Tuple[
     return None
 
 
+# ==============================================================================
+# 5. DESKTOP SHORTCUT CREATION (updated for pip installs)
+# ==============================================================================
+
 def create_desktop_shortcut() -> Path:
-    """Create a Windows desktop .lnk shortcut pointing to the EXE or pythonw.exe + script."""
-    is_frozen = getattr(sys, "frozen", False)
-    if is_frozen:
+    """Create a Windows desktop .lnk shortcut pointing to EXE, pip gui-script, or pythonw."""
+    pip_exe = Path(sys.executable).with_name("snipstax.exe")
+    if getattr(sys, "frozen", False):
         target_exe = sys.executable
         args_str = ""
         work_dir = str(Path(sys.executable).parent)
+    elif pip_exe.exists() and "site-packages" in str(Path(__file__).resolve()):
+        target_exe = str(pip_exe)
+        args_str = ""
+        work_dir = str(Path.home())
     else:
-        script_path = Path(os.path.abspath(__file__))
         py_exe = Path(sys.executable)
         pythonw_exe = py_exe.with_name("pythonw.exe")
         target_exe = str(pythonw_exe if pythonw_exe.exists() else py_exe)
-        args_str = f'"{script_path}"'
-        work_dir = str(script_path.parent)
-
-    #script_path = Path(os.path.abspath(__file__))
-    #py_exe = Path(sys.executable)
-    #pythonw_exe = py_exe.with_name("pythonw.exe")
-    #target_exe = str(pythonw_exe if pythonw_exe.exists() else py_exe)
+        if __package__:
+            args_str = f"-m {__package__}"
+            work_dir = str(Path.home())
+        else:
+            script_path = Path(os.path.abspath(__file__))
+            args_str = f'"{script_path}"'
+            work_dir = str(script_path.parent)
 
     desktop_dir = Path(os.environ.get("USERPROFILE") or Path.home()) / "Desktop"
     # Check OneDrive Desktop if standard Desktop doesn't exist
@@ -545,10 +565,6 @@ def create_desktop_shortcut() -> Path:
     shortcut_path = desktop_dir / f"{APP_NAME}.lnk"
     # Escape single quotes for PowerShell
     sp = str(shortcut_path).replace("'", "''")
-    #te = target_exe.replace("'", "''")
-    sc = str(script_path).replace("'", "''")
-    #wd = str(script_path.parent).replace("'", "''")
-
     te = target_exe.replace("'", "''")
     ar = args_str.replace("'", "''")
     wd = work_dir.replace("'", "''")
@@ -578,7 +594,7 @@ def create_desktop_shortcut() -> Path:
 
 
 # ==============================================================================
-# 3. SETTINGS, HOTKEY DEFINITIONS & OPEN-WEIGHT OCR MODEL REGISTRY
+# 6. SETTINGS, HOTKEY DEFINITIONS & OPEN-WEIGHT OCR MODEL REGISTRY
 # ==============================================================================
 
 OCR_MODEL_REGISTRY: List[Dict[str, str]] = [
@@ -763,7 +779,7 @@ class SettingsManager:
 
 
 # ==============================================================================
-# 4. HOTKEY PARSING & GLOBAL INPUT LISTENER (PYNPUT + WIN32 VK)
+# 7. HOTKEY PARSING & GLOBAL INPUT LISTENER (PYNPUT + WIN32 VK)
 # ==============================================================================
 
 _VK_SPECIAL: Dict[str, int] = {
@@ -885,7 +901,7 @@ def get_current_modifiers() -> frozenset:
         mods.add("alt")
     if is_vk_down(0x10):  # VK_SHIFT
         mods.add("shift")
-    if is_vk_down(0x5B) or is_vk_down(0x5C):  # VK_LWIN / VK_RWIN
+    if is_vk_down(0x5B) or is_vk_down(0x5C):  # VK_LWIN / VK_RWin
         mods.add("win")
     return frozenset(mods)
 
@@ -1015,7 +1031,7 @@ class GlobalInputManager:
 
 
 # ==============================================================================
-# 5. SCREEN CAPTURE ENGINE (MSS)
+# 8. SCREEN CAPTURE ENGINE (MSS)
 # ==============================================================================
 
 def _grab_mss_region(left: int, top: int, width: int, height: int) -> Image.Image:
@@ -1088,7 +1104,7 @@ def make_timestamped_filename(prefix: str, fmt: str = "PNG", seq: Optional[int] 
 
 
 # ==============================================================================
-# 6. VIRTUAL STACK ENGINE (LIFO / FIFO, SESSION FOLDERS, REWIND, CLIPBOARD SYNC)
+# 9. VIRTUAL STACK ENGINE (LIFO / FIFO, SESSION FOLDERS, REWIND, CLIPBOARD SYNC)
 # ==============================================================================
 
 @dataclass
@@ -1385,7 +1401,7 @@ class VirtualStackManager:
 
 
 # ==============================================================================
-# 7. OCR ENGINE (6 OPEN-WEIGHT LOCAL MODELS + CUSTOM HF + REMOTE ENDPOINTS)
+# 10. OCR ENGINE (6 OPEN-WEIGHT LOCAL MODELS + CUSTOM HF + REMOTE ENDPOINTS)
 # ==============================================================================
 
 def _prepare_ocr_image(img: Image.Image, min_side: int = 48, max_side: int = 2048) -> Image.Image:
@@ -1680,7 +1696,7 @@ class OCREngine:
                         **inputs,
                         do_sample=False,
                         tokenizer=processor.tokenizer,
-                        stop_strings="<|im_end|>",
+                        stop_strings="",
                         max_new_tokens=max_tokens,
                     )
                     prompt_len = inputs["input_ids"].shape[1]
@@ -1761,8 +1777,8 @@ class OCREngine:
                         clean_up_tokenization_spaces=False,
                     )[0]
 
-            if not ocr_cfg.get("keep_loaded", True):
-                self.unload()
+        if not ocr_cfg.get("keep_loaded", True):
+            self.unload()
 
         label = repo_id if is_custom else meta["name"]
         return text.strip(), label
@@ -1919,7 +1935,7 @@ class OCREngine:
 
 
 # ==============================================================================
-# 8. UI COMPONENTS (NON-ACTIVATING TOAST, SNIP OVERLAY, OCR VIEWER, STACK VIEWER, SETTINGS)
+# 11. UI COMPONENTS (NON-ACTIVATING TOAST, SNIP OVERLAY, OCR VIEWER, STACK VIEWER, SETTINGS)
 # ==============================================================================
 
 class ToastManager:
@@ -2630,6 +2646,7 @@ class SettingsWindow:
         self.win.destroy()
 
     # --- TAB 1: General & Folders ---
+
     def _build_general_tab(self, nb: ttk.Notebook) -> None:
         tab = ttk.Frame(nb, padding=14)
         nb.add(tab, text="General & Folders")
@@ -3126,7 +3143,7 @@ class SettingsWindow:
 
 
 # ==============================================================================
-# 9. DYNAMIC SYSTEM TRAY ICON RENDERER
+# 12. DYNAMIC SYSTEM TRAY ICON RENDERER
 # ==============================================================================
 
 def build_tray_icon_image(stack_count: int = 0) -> Image.Image:
@@ -3169,7 +3186,7 @@ def build_tray_icon_image(stack_count: int = 0) -> Image.Image:
 
 
 # ==============================================================================
-# 10. MAIN APPLICATION CONTROLLER (TKINTER MAIN THREAD + PYSTRAY + DISPATCH)
+# 13. MAIN APPLICATION CONTROLLER (TKINTER MAIN THREAD + PYSTRAY + DISPATCH)
 # ==============================================================================
 
 class SnipStackApp:
@@ -3601,15 +3618,8 @@ class SnipStackApp:
 
 
 # ==============================================================================
-# 11. ENTRY POINT
+# 14. ENTRY POINT
 # ==============================================================================
 
 if __name__ == "__main__":
-    try:
-        app = SnipStackApp()
-        app.run()
-    except Exception:
-        tb = traceback.format_exc()
-        log(f"Fatal startup error:\n{tb}")
-        show_windows_messagebox(f"{APP_NAME} - Fatal Error", tb, 0x10)
-        sys.exit(1)
+    main()
