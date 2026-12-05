@@ -1,6 +1,6 @@
 #! pythonw
 """
-SnipStack OCR - Background Windows System Tray Screenshot, Virtual Stack & OCR Tool
+SnipStax OCR - Background Windows System Tray Screenshot, Virtual Stack & OCR Tool
 Designed to be launched via `pythonw.exe` from a Windows desktop shortcut.
 
 Core dependencies:
@@ -55,7 +55,7 @@ def main() -> None:
         return
 
     try:
-        app = SnipStackApp()
+        app = SnipStaxApp()
         app.run()
     except Exception:
         tb = traceback.format_exc()
@@ -72,11 +72,11 @@ def main() -> None:
 # 2. EARLY PYTHONW SAFETY: LOGGING, DPI AWARENESS & WINDOWS MESSAGEBOX
 # ==============================================================================
 
-APP_NAME = "SnipStack OCR"
-APP_DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "SnipStackOCR"
+APP_NAME = "SnipStax OCR"
+APP_DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "SnipStaxOCR"
 APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
 LOG_PATH = APP_DATA_DIR / "app.log"
-CONFIG_PATH = Path(os.environ.get("APPDATA") or APP_DATA_DIR) / "SnipStackOCR" / "settings.json"
+CONFIG_PATH = Path(os.environ.get("APPDATA") or APP_DATA_DIR) / "SnipStaxOCR" / "settings.json"
 CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 
@@ -703,7 +703,7 @@ HOTKEY_DEFINITIONS: List[Tuple[str, str, str]] = [
 ]
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
-    "save_folder": str(Path.home() / "Pictures" / "SnipStack"),
+    "save_folder": str(Path.home() / "Pictures" / "SnipStax"),
     "save_stack_session_to_folder": True,
     "save_direct_clipboard_captures": False,
     "image_format": "PNG",
@@ -3045,7 +3045,7 @@ class SettingsWindow:
             font = ImageFont.truetype("arial.ttf", 26)
         except Exception:
             font = ImageFont.load_default()
-        d.text((20, 24), "SnipStack OCR Test 123", fill=(0, 0, 0), font=font)
+        d.text((20, 24), "SnipStax OCR Test 123", fill=(0, 0, 0), font=font)
 
         tmp_ocr_cfg = {
             "remote_preset": self.rem_preset_var.get(),
@@ -3189,7 +3189,7 @@ def build_tray_icon_image(stack_count: int = 0) -> Image.Image:
 # 13. MAIN APPLICATION CONTROLLER (TKINTER MAIN THREAD + PYSTRAY + DISPATCH)
 # ==============================================================================
 
-class SnipStackApp:
+class SnipStaxApp:
     def __init__(self):
         self.settings_mgr = SettingsManager()
         self.root = tk.Tk()
@@ -3361,7 +3361,7 @@ class SnipStackApp:
 
     def _start_tray(self) -> None:
         self._tray_icon = pystray.Icon(
-            "SnipStackOCR",
+            "SnipStaxOCR",
             build_tray_icon_image(0),
             APP_NAME,
             menu=self._build_tray_menu(),
@@ -3587,7 +3587,7 @@ class SnipStackApp:
 
     def quit(self) -> None:
         self._quitting = True
-        log("Shutting down SnipStack OCR...")
+        log("Shutting down SnipStax OCR...")
         try:
             self.input_mgr.stop()
         except Exception:

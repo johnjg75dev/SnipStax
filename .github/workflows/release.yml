@@ -300,7 +300,7 @@ jobs:
             "--noconfirm",
             "--clean",
             "--noconsole",
-            "--name", "SnipStackOCR",
+            "--name", "SnipStaxOCR",
             "--icon", $iconFile,
             "--distpath", $distDir,
             "--workpath", $workDir,
@@ -372,7 +372,7 @@ jobs:
           Remove-Item -Recurse -Force ".ci_venv", "build\work" -ErrorAction SilentlyContinue
           Get-ChildItem -Path $distDir -Recurse -Include "*.pdb", "*.lib", "*.a", "*.exp", "*.ilk" -File -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
-          foreach ($sub in @("SnipStackOCR\_internal\torch\include", "SnipStackOCR\_internal\torch\share", "SnipStackOCR\_internal\torch\test")) {
+          foreach ($sub in @("SnipStaxOCR\_internal\torch\include", "SnipStaxOCR\_internal\torch\share", "SnipStaxOCR\_internal\torch\test")) {
             $p = Join-Path $distDir $sub
             if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
           }
@@ -400,12 +400,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $wixObjDir | Out-Null
 
           $iconFile = Join-Path $root "build\app.ico"
-          $baseName = "SnipStackOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
+          $baseName = "SnipStaxOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
           $msiOut = Join-Path $root "release_out\$baseName.msi"
           $repoUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)"
 
           # Generate License.rtf from LICENSE (or fallback) for WiX UI
-          $licRaw = if (Test-Path "LICENSE") { Get-Content "LICENSE" -Raw -Encoding UTF8 } else { "MIT License - SnipStack OCR" }
+          $licRaw = if (Test-Path "LICENSE") { Get-Content "LICENSE" -Raw -Encoding UTF8 } else { "MIT License - SnipStax OCR" }
           $licEsc = $licRaw.Replace("\", "\\").Replace("{", "\{").Replace("}", "\}")
           $licEsc = ($licEsc -split "`r?`n") -join "\par`r`n"
           $licRtf = Join-Path $msiWork "License.rtf"
@@ -415,23 +415,23 @@ jobs:
           $wixObjs = @()
 
           if ($env:VAR_BUNDLE -eq "onefile") {
-            $exePath = Join-Path $root "dist\SnipStackOCR.exe"
+            $exePath = Join-Path $root "dist\SnipStaxOCR.exe"
             if (-not (Test-Path $exePath)) { throw "Expected EXE missing: $exePath" }
 
             $wxsContent = @'
           <?xml version="1.0" encoding="UTF-8"?>
           <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
             <Product Id="*"
-                     Name="SnipStack OCR ($(var.VariantLabel))"
+                     Name="SnipStax OCR ($(var.VariantLabel))"
                      Language="1033"
                      Version="$(var.AppVersion)"
-                     Manufacturer="SnipStack OCR"
+                     Manufacturer="SnipStax OCR"
                      UpgradeCode="8A7E2D4C-4B61-4F92-A3E1-9D5C621B40F8">
               <Package InstallerVersion="500"
                        Compressed="yes"
                        InstallScope="perMachine"
                        Platform="x64"
-                       Description="SnipStack OCR Windows Installer ($(var.VariantLabel))" />
+                       Description="SnipStax OCR Windows Installer ($(var.VariantLabel))" />
               <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
                             AllowSameVersionUpgrades="yes" />
               <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -444,15 +444,15 @@ jobs:
 
               <Directory Id="TARGETDIR" Name="SourceDir">
                 <Directory Id="ProgramFiles64Folder">
-                  <Directory Id="INSTALLFOLDER" Name="SnipStack OCR" />
+                  <Directory Id="INSTALLFOLDER" Name="SnipStax OCR" />
                 </Directory>
                 <Directory Id="ProgramMenuFolder">
-                  <Directory Id="AppMenuFolder" Name="SnipStack OCR" />
+                  <Directory Id="AppMenuFolder" Name="SnipStax OCR" />
                 </Directory>
                 <Directory Id="DesktopFolder" Name="Desktop" />
               </Directory>
 
-              <Feature Id="ProductFeature" Title="SnipStack OCR" Level="1">
+              <Feature Id="ProductFeature" Title="SnipStax OCR" Level="1">
                 <ComponentGroupRef Id="AppFiles" />
                 <ComponentRef Id="AppShortcuts" />
               </Feature>
@@ -461,29 +461,29 @@ jobs:
             <Fragment>
               <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
                 <Component Id="MainExecutable" Guid="*">
-                  <File Id="SnipStackOCRExe" Source="$(var.ExePath)" KeyPath="yes" />
+                  <File Id="SnipStaxOCRExe" Source="$(var.ExePath)" KeyPath="yes" />
                 </Component>
               </ComponentGroup>
 
-              <Component Id="AppShortcuts" Directory="INSTALLFOLDER" Guid="*">
-                <RegistryValue Root="HKLM"
-                               Key="Software\SnipStackOCR"
+              <Component Id="AppShortcuts" Directory="AppMenuFolder" Guid="*">
+                <RegistryValue Root="HKCU"
+                               Key="Software\SnipStaxOCR"
                                Name="Installed"
                                Type="integer"
                                Value="1"
                                KeyPath="yes" />
                 <Shortcut Id="StartMenuShortcut"
                           Directory="AppMenuFolder"
-                          Name="SnipStack OCR"
+                          Name="SnipStax OCR"
                           Description="Background Screenshot, Virtual Stack and OCR"
-                          Target="[INSTALLFOLDER]SnipStackOCR.exe"
+                          Target="[INSTALLFOLDER]SnipStaxOCR.exe"
                           WorkingDirectory="INSTALLFOLDER"
                           Icon="AppIcon.ico" />
                 <Shortcut Id="DesktopShortcut"
                           Directory="DesktopFolder"
-                          Name="SnipStack OCR"
+                          Name="SnipStax OCR"
                           Description="Background Screenshot, Virtual Stack and OCR"
-                          Target="[INSTALLFOLDER]SnipStackOCR.exe"
+                          Target="[INSTALLFOLDER]SnipStaxOCR.exe"
                           WorkingDirectory="INSTALLFOLDER"
                           Icon="AppIcon.ico" />
                 <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
@@ -505,7 +505,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $wixObjs += $prodObj
           } else {
-            $srcDir = Join-Path $root "dist\SnipStackOCR"
+            $srcDir = Join-Path $root "dist\SnipStaxOCR"
             if (-not (Test-Path $srcDir)) { throw "Expected directory missing: $srcDir" }
 
             $harvestWxs = Join-Path $msiWork "Harvest.wxs"
@@ -516,16 +516,16 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
             <Product Id="*"
-                     Name="SnipStack OCR ($(var.VariantLabel))"
+                     Name="SnipStax OCR ($(var.VariantLabel))"
                      Language="1033"
                      Version="$(var.AppVersion)"
-                     Manufacturer="SnipStack OCR"
+                     Manufacturer="SnipStax OCR"
                      UpgradeCode="8A7E2D4C-4B61-4F92-A3E1-9D5C621B40F8">
               <Package InstallerVersion="500"
                        Compressed="yes"
                        InstallScope="perMachine"
                        Platform="x64"
-                       Description="SnipStack OCR Windows Installer ($(var.VariantLabel))" />
+                       Description="SnipStax OCR Windows Installer ($(var.VariantLabel))" />
               <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
                             AllowSameVersionUpgrades="yes" />
               <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -538,40 +538,40 @@ jobs:
 
               <Directory Id="TARGETDIR" Name="SourceDir">
                 <Directory Id="ProgramFiles64Folder">
-                  <Directory Id="INSTALLFOLDER" Name="SnipStack OCR" />
+                  <Directory Id="INSTALLFOLDER" Name="SnipStax OCR" />
                 </Directory>
                 <Directory Id="ProgramMenuFolder">
-                  <Directory Id="AppMenuFolder" Name="SnipStack OCR" />
+                  <Directory Id="AppMenuFolder" Name="SnipStax OCR" />
                 </Directory>
                 <Directory Id="DesktopFolder" Name="Desktop" />
               </Directory>
 
-              <Feature Id="ProductFeature" Title="SnipStack OCR" Level="1">
+              <Feature Id="ProductFeature" Title="SnipStax OCR" Level="1">
                 <ComponentGroupRef Id="AppFiles" />
                 <ComponentRef Id="AppShortcuts" />
               </Feature>
             </Product>
 
             <Fragment>
-              <Component Id="AppShortcuts" Directory="INSTALLFOLDER" Guid="*">
-                <RegistryValue Root="HKLM"
-                               Key="Software\SnipStackOCR"
+              <Component Id="AppShortcuts" Directory="AppMenuFolder" Guid="*">
+                <RegistryValue Root="HKCU"
+                               Key="Software\SnipStaxOCR"
                                Name="Installed"
                                Type="integer"
                                Value="1"
                                KeyPath="yes" />
                 <Shortcut Id="StartMenuShortcut"
                           Directory="AppMenuFolder"
-                          Name="SnipStack OCR"
+                          Name="SnipStax OCR"
                           Description="Background Screenshot, Virtual Stack and OCR"
-                          Target="[INSTALLFOLDER]SnipStackOCR.exe"
+                          Target="[INSTALLFOLDER]SnipStaxOCR.exe"
                           WorkingDirectory="INSTALLFOLDER"
                           Icon="AppIcon.ico" />
                 <Shortcut Id="DesktopShortcut"
                           Directory="DesktopFolder"
-                          Name="SnipStack OCR"
+                          Name="SnipStax OCR"
                           Description="Background Screenshot, Virtual Stack and OCR"
-                          Target="[INSTALLFOLDER]SnipStackOCR.exe"
+                          Target="[INSTALLFOLDER]SnipStaxOCR.exe"
                           WorkingDirectory="INSTALLFOLDER"
                           Icon="AppIcon.ico" />
                 <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
@@ -610,14 +610,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $baseName = "SnipStackOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
+          $baseName = "SnipStaxOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
 
           if ($env:VAR_BUNDLE -eq "onefile") {
-            $srcExe = "dist\SnipStackOCR.exe"
+            $srcExe = "dist\SnipStaxOCR.exe"
             if (-not (Test-Path $srcExe)) { throw "Expected EXE missing: $srcExe" }
             Copy-Item $srcExe "release_out\$baseName.exe"
           } else {
-            $srcDir = "dist\SnipStackOCR"
+            $srcDir = "dist\SnipStaxOCR"
             if (-not (Test-Path $srcDir)) { throw "Expected directory missing: $srcDir" }
 
             $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
@@ -699,29 +699,29 @@ jobs:
 
           rows = {
               "core-remote": (
-                  f"SnipStackOCR-{ftag}-core-remote-win64",
+                  f"SnipStaxOCR-{ftag}-core-remote-win64",
                   "**Remote Endpoints only** (Ollama, vLLM, LM Studio, OpenRouter, OpenAI, Custom)",
                   "Smallest portable `.exe` + Windows `.msi` installer",
               ),
               "rapidocr-cpu": (
-                  f"SnipStackOCR-{ftag}-rapidocr-cpu-win64",
+                  f"SnipStaxOCR-{ftag}-rapidocr-cpu-win64",
                   "**Offline RapidOCR (PP-OCR ONNX, CPU)** + Remote Endpoints",
                   "Portable `.exe` + Windows `.msi` installer (zero GPU needed)",
               ),
               "vlm-cpu": (
-                  f"SnipStackOCR-{ftag}-vlm-cpu-win64",
+                  f"SnipStaxOCR-{ftag}-vlm-cpu-win64",
                   "**All Local Open-Weight VLMs (PyTorch CPU)** + RapidOCR + Remote",
-                  "Ultra-compressed `.7z` archive" + (" + Windows `.msi` installer" if f"SnipStackOCR-{ftag}-vlm-cpu-win64.msi" in built_files else ""),
+                  "Ultra-compressed `.7z` archive" + (" + Windows `.msi` installer" if f"SnipStaxOCR-{ftag}-vlm-cpu-win64.msi" in built_files else ""),
               ),
               "vlm-cuda-cu128": (
-                  f"SnipStackOCR-{ftag}-vlm-cuda-cu128-win64",
+                  f"SnipStaxOCR-{ftag}-vlm-cuda-cu128-win64",
                   "**All Local Open-Weight VLMs (NVIDIA CUDA 12.8)** + RapidOCR + Remote",
                   "Ultra-compressed `.7z` (extract with 7-Zip; open `.7z.001` if split)",
               ),
           }
 
           lines = [
-              f"### SnipStack OCR — `{tag}` ({stage_lbl} | Build Mask `{mask}`)",
+              f"### SnipStax OCR — `{tag}` ({stage_lbl} | Build Mask `{mask}`)",
               "",
           ]
           if has_builds:
@@ -735,9 +735,9 @@ jobs:
                       lines.append(f"| `{base}` | {cap} | {note} |")
               lines.extend([
                   "",
-                  "> **Windows `.msi` Installers:** Install to `Program Files\\SnipStack OCR`, add Start Menu & Desktop shortcuts, and support clean upgrades.",
+                  "> **Windows `.msi` Installers:** Install to `Program Files\\SnipStax OCR`, add Start Menu & Desktop shortcuts, and support clean upgrades.",
                   "> **First-run local model weights:** Local Hugging Face VLM builds (`Granite-Docling-258M`, `GOT-OCR-2.0`, `GLM-OCR`, `LightOnOCR-2-1B`, `Qwen3-VL-2B`) download weights to `%USERPROFILE%\\.cache\\huggingface` on first use.",
-                  "> **Logs & Config:** `%LOCALAPPDATA%\\SnipStackOCR\\app.log` and `%APPDATA%\\SnipStackOCR\\settings.json`.",
+                  "> **Logs & Config:** `%LOCALAPPDATA%\\SnipStaxOCR\\app.log` and `%APPDATA%\\SnipStaxOCR\\settings.json`.",
               ])
           else:
               lines.append("Source-only / notes release (`build_mask = 0`, no binary builds selected).")

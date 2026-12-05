@@ -1,4 +1,4 @@
-# SnipStax (SnipStack OCR)
+# SnipStax (SnipStax OCR)
 
 [![PyPI version](https://img.shields.io/pypi/v/snipstax?label=PyPI&color=3775A9)](https://pypi.org/project/snipstax/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/snipstax)](https://pypi.org/project/snipstax/)
@@ -56,7 +56,7 @@ Download prebuilt binaries from **[GitHub Releases](https://github.com/johnjg75d
 | **`vlm-cuda-cu128`** | Ultra-compressed `.7z` *(split `.7z.001` if >2 GiB)* | **PyTorch CUDA 12.8 + All Local VLMs** + RapidOCR + Remote | Full NVIDIA GPU acceleration *(extract with 7-Zip)* |
 
 > **Notes:**
-> - **`.msi` Installers** install to `C:\Program Files\SnipStack OCR\`, add Start Menu & Desktop shortcuts, and support in-place upgrades.
+> - **`.msi` Installers** install to `C:\Program Files\SnipStax OCR\`, add Start Menu & Desktop shortcuts, and support in-place upgrades.
 > - **Local Hugging Face VLM weights** download on first use to `%USERPROFILE%\.cache\huggingface\`.
 > - **Checksums:** Every release includes `SHA256SUMS.txt` to verify downloads.
 
@@ -178,7 +178,7 @@ snipstax
 
 ## Configuration, Logs & Troubleshooting
 
-- **Settings File:** `%APPDATA%\SnipStackOCR\settings.json`
-- **Log File:** `%LOCALAPPDATA%\SnipStackOCR\app.log` *(check here if running silently via `snipstax`, `pythonw.exe`, or `.exe`)*
+- **Settings File:** `%APPDATA%\SnipStaxOCR\settings.json`
+- **Log File:** `%LOCALAPPDATA%\SnipStaxOCR\app.log` *(check here if running silently via `snipstax`, `pythonw.exe`, or `.exe`)*
 - **Windows Defender False Positives:** Unsigned PyInstaller `--onefile` executables using global keyboard hooks (`pynput`) can occasionally trigger heuristic warnings. Use `pip install snipstax`, the `.msi` installer, or add a folder exclusion.
 - **`PrintScreen` Hotkey:** Windows 11 reserves `PrintScreen` for the built-in Snipping Tool by default. Either keep the default `Ctrl+Alt+...` hotkeys or disable *"Use the Print screen key to open screen capture"* in **Windows Settings → Accessibility → Keyboard**.

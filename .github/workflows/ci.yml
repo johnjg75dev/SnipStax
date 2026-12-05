@@ -72,7 +72,7 @@ jobs:
 
           $cmd = @(
             "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--noconsole",
-            "--name", "SnipStackOCR-${{ matrix.id }}",
+            "--name", "SnipStaxOCR-${{ matrix.id }}",
             "--hidden-import", "pystray._win32",
             "--hidden-import", "pynput.keyboard._win32",
             "--hidden-import", "pynput.mouse._win32",
@@ -88,7 +88,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ci-preview-${{ matrix.id }}
-          path: dist/SnipStackOCR-${{ matrix.id }}.exe
+          path: dist/SnipStaxOCR-${{ matrix.id }}.exe
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
