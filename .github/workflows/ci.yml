@@ -1,0 +1,94 @@
+name: CI — Syntax & Fast EXE Check
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "src/**"
+      - "build_exe.py"
+      - ".github/workflows/**"
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-python:
+    name: Syntax & Structure Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Compile-check Python scripts
+        run: |
+          python -m py_compile src/main.py
+          if [ -f build_exe.py ]; then
+            python -m py_compile build_exe.py
+          fi
+
+  build-preview:
+    name: Preview EXE (${{ matrix.id }})
+    needs: lint-python
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: core-remote
+            rapidocr: false
+          - id: rapidocr-cpu
+            rapidocr: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build preview EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m venv .ci_venv
+          $py = ".\.ci_venv\Scripts\python.exe"
+          & $py -m pip install --no-cache-dir --upgrade pip pillow mss pystray pynput pyinstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $extraFlags = @()
+          if ("${{ matrix.rapidocr }}" -eq "true") {
+            & $py -m pip install --no-cache-dir rapidocr onnxruntime numpy
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $extraFlags += @("--collect-all", "rapidocr", "--collect-all", "onnxruntime")
+          } else {
+            $extraFlags += @("--exclude-module", "rapidocr", "--exclude-module", "onnxruntime")
+          }
+
+          $cmd = @(
+            "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--noconsole",
+            "--name", "SnipStackOCR-${{ matrix.id }}",
+            "--hidden-import", "pystray._win32",
+            "--hidden-import", "pynput.keyboard._win32",
+            "--hidden-import", "pynput.mouse._win32",
+            "--hidden-import", "PIL._tkinter_finder",
+            "--exclude-module", "torch", "--exclude-module", "torchvision",
+            "--exclude-module", "transformers", "--exclude-module", "accelerate"
+          ) + $extraFlags + @("src\main.py")
+
+          & $py @cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload preview EXE artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-preview-${{ matrix.id }}
+          path: dist/SnipStackOCR-${{ matrix.id }}.exe
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

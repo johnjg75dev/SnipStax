@@ -1,0 +1,112 @@
+# ===== Byte-compiled / cache =====
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ===== Distribution / packaging =====
+build/
+dist/
+release_out/
+release-assets/
+*.egg-info/
+*.egg
+MANIFEST
+sdist/
+wheels/
+pip-wheel-metadata/
+
+# ===== EXE builders =====
+# PyInstaller
+*.spec
+*.manifest
+
+# cx_Freeze
+*.msi
+*.exe
+
+# py2exe
+*.zip
+
+# Nuitka
+*.bin
+*.build/
+*.dist/
+*.onefile-build/
+
+# ===== Virtual environments =====
+.env
+.venv
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+.build_venvs/
+.ci_venv/
+
+# ===== Installer logs =====
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ===== Unit test / coverage =====
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+
+# ===== Type checkers =====
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+.ruff_cache/
+
+# ===== Environments / secrets =====
+.env
+.venv
+env.py
+config.ini
+*.env
+
+# ===== Logs =====
+logs/
+*.log
+app.log*
+pip-log.txt
+settings.json
+
+# ===== Jupyter Notebook =====
+.ipynb_checkpoints
+
+# ===== IDEs =====
+.idea/
+.vscode/
+*.swp
+*.swo
+*.sublime-project
+*.sublime-workspace
+
+# ===== OS files =====
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== Project-specific =====
+build_interactive.py
+.docs/
+.build*/
+*.ico
+*.bak
+RELEASE_BODY.md
+bin/
+.kilo/

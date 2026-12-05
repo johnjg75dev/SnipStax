@@ -1,0 +1,397 @@
+name: Build All Variations & Release
+
+on:
+  push:
+    tags:
+      - "*-v[0-9]*.[0-9]*.[0-9]*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag to create/publish (e.g., snipstack-v1.0.0 or v1.0.0)"
+        required: true
+        default: "snipstack-v0.1.0"
+        type: string
+      publish_release:
+        description: "Create GitHub Release (uncheck to only build workflow artifacts)"
+        required: false
+        default: true
+        type: boolean
+      include_cuda:
+        description: "Include CUDA 12.8 VLM build (~4.5-7.5 GB unpacked)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      file_tag: ${{ steps.meta.outputs.file_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      do_release: ${{ steps.meta.outputs.do_release }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - name: Compute release metadata & variant matrix
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_CUDA: ${{ inputs.include_cuda }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          if event_name == "push":
+              tag = os.environ["GITHUB_REF_NAME"]
+              do_release = True
+              include_cuda = True
+          else:
+              tag = os.environ["INPUT_TAG"].strip()
+              do_release = os.environ["INPUT_PUBLISH"].lower() == "true"
+              include_cuda = os.environ["INPUT_CUDA"].lower() == "true"
+
+          file_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", tag).lstrip("-") or "release"
+          low = tag.lower()
+          is_prerelease = any(tok in low for tok in ("-alpha", "-beta", "-rc", "-dev", "-pre"))
+
+          variants = [
+              {
+                  "id": "core-remote",
+                  "label": "Core + Remote OCR",
+                  "bundle": "onefile",
+                  "rapidocr": False,
+                  "pytorch": "none",
+                  "docling_core": False,
+              },
+              {
+                  "id": "rapidocr-cpu",
+                  "label": "Core + RapidOCR (CPU ONNX)",
+                  "bundle": "onefile",
+                  "rapidocr": True,
+                  "pytorch": "none",
+                  "docling_core": False,
+              },
+              {
+                  "id": "vlm-cpu",
+                  "label": "Core + Local VLMs (PyTorch CPU)",
+                  "bundle": "onedir",
+                  "rapidocr": True,
+                  "pytorch": "cpu",
+                  "docling_core": True,
+              },
+          ]
+          if include_cuda:
+              variants.append(
+                  {
+                      "id": "vlm-cuda-cu128",
+                      "label": "Core + Local VLMs (NVIDIA CUDA 12.8)",
+                      "bundle": "onedir",
+                      "rapidocr": True,
+                      "pytorch": "cuda",
+                      "docling_core": True,
+                  }
+              )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"file_tag={file_tag}\n")
+              out.write(f"is_prerelease={'true' if is_prerelease else 'false'}\n")
+              out.write(f"do_release={'true' if do_release else 'false'}\n")
+              out.write(f"matrix={json.dumps({'include': variants})}\n")
+          PY
+
+  build:
+    name: Build (${{ matrix.id }})
+    needs: prepare
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      PIP_NO_CACHE_DIR: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      FILE_TAG: ${{ needs.prepare.outputs.file_tag }}
+      VAR_ID: ${{ matrix.id }}
+      VAR_BUNDLE: ${{ matrix.bundle }}
+      VAR_RAPIDOCR: ${{ matrix.rapidocr }}
+      VAR_PYTORCH: ${{ matrix.pytorch }}
+      VAR_DOCLING: ${{ matrix.docling_core }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Verify src/main.py & frozen shortcut compatibility
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "src\main.py")) {
+            throw "Missing src\main.py in repository!"
+          }
+          @'
+          from pathlib import Path
+          p = Path("src/main.py")
+          txt = p.read_text(encoding="utf-8")
+          if 'getattr(sys, "frozen", False)' not in txt and "getattr(sys, 'frozen', False)" not in txt:
+              if Path("build_exe.py").exists():
+                  import build_exe
+                  ok, msg = build_exe.patch_src_main_for_frozen()
+                  print(msg)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m py_compile src/main.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create clean build venv & install dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m venv .ci_venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $py = ".\.ci_venv\Scripts\python.exe"
+          & $py -m pip install --upgrade pip wheel setuptools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if ($env:VAR_PYTORCH -eq "cpu") {
+            & $py -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($env:VAR_PYTORCH -eq "cuda") {
+            & $py -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $pkgs = @("pillow", "mss", "pystray", "pynput", "pyinstaller")
+          if ($env:VAR_RAPIDOCR -eq "true") {
+            $pkgs += @("rapidocr", "onnxruntime", "numpy")
+          }
+          if ($env:VAR_PYTORCH -ne "none") {
+            $pkgs += @("transformers>=5.0.0", "accelerate")
+          }
+          if ($env:VAR_DOCLING -eq "true") {
+            $pkgs += @("docling-core")
+          }
+
+          & $py -m pip install @pkgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate icon & compile with PyInstaller
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $py = ".\.ci_venv\Scripts\python.exe"
+          New-Item -ItemType Directory -Force -Path "build\work", "build\spec", "dist", "release_out" | Out-Null
+
+          @'
+          from PIL import Image, ImageDraw
+          size = 256
+          img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+          d = ImageDraw.Draw(img)
+          d.rounded_rectangle((16, 16, 240, 240), radius=52, fill=(15, 23, 42, 255), outline=(56, 189, 248, 255), width=12)
+          c = (56, 189, 248, 255)
+          d.line((56, 96, 56, 56, 96, 56), fill=c, width=16)
+          d.line((160, 56, 200, 56, 200, 96), fill=c, width=16)
+          d.line((56, 160, 56, 200, 96, 200), fill=c, width=16)
+          d.line((160, 200, 200, 200, 200, 160), fill=c, width=16)
+          d.rectangle((88, 88, 168, 168), outline=(248, 250, 252, 235), width=12)
+          img.save("build/app.ico", format="ICO", sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
+          '@ | & $py -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $argsList = @(
+            "-m", "PyInstaller",
+            "--noconfirm",
+            "--clean",
+            "--noconsole",
+            "--name", "SnipStackOCR",
+            "--icon", "build\app.ico",
+            "--distpath", "dist",
+            "--workpath", "build\work",
+            "--specpath", "build\spec",
+            "--hidden-import", "pystray._win32",
+            "--hidden-import", "pynput.keyboard._win32",
+            "--hidden-import", "pynput.mouse._win32",
+            "--hidden-import", "PIL._tkinter_finder"
+          )
+
+          if ($env:VAR_BUNDLE -eq "onefile") {
+            $argsList += "--onefile"
+          } else {
+            $argsList += "--onedir"
+          }
+
+          if ($env:VAR_RAPIDOCR -eq "true") {
+            $argsList += @("--collect-all", "rapidocr", "--collect-all", "onnxruntime")
+          } else {
+            foreach ($m in @("rapidocr", "rapidocr_onnxruntime", "onnxruntime")) {
+              $argsList += @("--exclude-module", $m)
+            }
+          }
+
+          if ($env:VAR_PYTORCH -ne "none") {
+            $argsList += @("--collect-all", "transformers", "--collect-all", "accelerate")
+            foreach ($pkg in @(
+              "torch", "torchvision", "transformers", "huggingface_hub",
+              "tokenizers", "safetensors", "accelerate", "numpy", "pillow",
+              "packaging", "pyyaml", "requests", "tqdm", "regex", "filelock"
+            )) {
+              $argsList += @("--copy-metadata", $pkg)
+            }
+          } else {
+            foreach ($m in @("torch", "torchvision", "torchaudio", "transformers", "accelerate", "huggingface_hub", "safetensors")) {
+              $argsList += @("--exclude-module", $m)
+            }
+          }
+
+          if ($env:VAR_DOCLING -eq "true") {
+            $argsList += @("--collect-all", "docling_core")
+          } else {
+            $argsList += @("--exclude-module", "docling_core")
+          }
+
+          foreach ($m in @("matplotlib", "scipy", "pandas", "pytest", "IPython", "notebook", "jupyter")) {
+            $argsList += @("--exclude-module", $m)
+          }
+
+          $argsList += "src\main.py"
+
+          & $py @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Reclaim runner disk space & package release asset
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Remove-Item -Recurse -Force ".ci_venv", "build\work" -ErrorAction SilentlyContinue
+
+          $baseName = "SnipStackOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
+
+          if ($env:VAR_BUNDLE -eq "onefile") {
+            $srcExe = "dist\SnipStackOCR.exe"
+            if (-not (Test-Path $srcExe)) { throw "Expected EXE missing: $srcExe" }
+            Copy-Item $srcExe "release_out\$baseName.exe"
+          } else {
+            $srcDir = "dist\SnipStackOCR"
+            if (-not (Test-Path $srcDir)) { throw "Expected directory missing: $srcDir" }
+
+            $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+            if (-not $sevenZip) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
+            if (-not (Test-Path $sevenZip)) { throw "7-Zip not found on runner." }
+
+            if ($env:VAR_PYTORCH -eq "cuda") {
+              $archivePath = "release_out\$baseName.7z"
+              & $sevenZip a -t7z -mx=3 -mmt=on $archivePath "$srcDir\*"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+              $limitBytes = 1900MB
+              $actualBytes = (Get-Item $archivePath).Length
+              if ($actualBytes -gt $limitBytes) {
+                Write-Host "Archive exceeds 1.9 GB; splitting into 1800 MB volumes..."
+                Remove-Item $archivePath -Force
+                & $sevenZip a -t7z -mx=3 -mmt=on -v1800m $archivePath "$srcDir\*"
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
+            } else {
+              $zipPath = "release_out\$baseName.zip"
+              & $sevenZip a -tzip -mx=5 -mmt=on $zipPath "$srcDir\*"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+              if ((Get-Item $zipPath).Length -gt 1900MB) {
+                Remove-Item $zipPath -Force
+                $archivePath = "release_out\$baseName.7z"
+                & $sevenZip a -t7z -mx=3 -mmt=on -v1800m $archivePath "$srcDir\*"
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
+            }
+          }
+
+          Get-ChildItem "release_out" | Format-Table Name, @{Label="SizeMB";Expression={[math]::Round($_.Length / 1MB, 2)}}
+
+      - name: Upload built asset artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-${{ matrix.id }}
+          path: release_out/*
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.do_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all variant artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-asset-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & release description
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          FTAG: ${{ needs.prepare.outputs.file_tag }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cd ..
+
+          python3 - <<'PY'
+          import os
+          import textwrap
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          ftag = os.environ["FTAG"]
+
+          body = textwrap.dedent(f"""\
+              ### SnipStack OCR — `{tag}` (Windows x64 Builds)
+
+              Choose the variation that fits your workflow:
+
+              | File | Included OCR Capabilities | Notes |
+              |---|---|---|
+              | `SnipStackOCR-{ftag}-core-remote-win64.exe` | **Remote Endpoints only** (Ollama, vLLM, LM Studio, OpenRouter, OpenAI, Custom) | Smallest single-file EXE (~30 MB), fastest launch |
+              | `SnipStackOCR-{ftag}-rapidocr-cpu-win64.exe` | **Offline RapidOCR (PP-OCR ONNX, CPU)** + Remote Endpoints | Best single-file EXE for offline CPU OCR (zero GPU needed) |
+              | `SnipStackOCR-{ftag}-vlm-cpu-win64.zip` | **All Local Open-Weight VLMs (PyTorch CPU)** + RapidOCR + Remote | Extract folder and run `SnipStackOCR.exe` |
+              | `SnipStackOCR-{ftag}-vlm-cuda-cu128-win64.7z*` | **All Local Open-Weight VLMs (NVIDIA CUDA 12.8)** + RapidOCR + Remote | Extract with 7-Zip (if split into `.7z.001/.002`, open `.7z.001`) |
+
+              > **First-run local model weights:** Local Hugging Face VLM builds (`Granite-Docling-258M`, `GOT-OCR-2.0`, `GLM-OCR`, `LightOnOCR-2-1B`, `Qwen3-VL-2B`) download weights to `%USERPROFILE%\\.cache\\huggingface` on first use.
+              > **Logs & Config:** `%LOCALAPPDATA%\\SnipStackOCR\\app.log` and `%APPDATA%\\SnipStackOCR\\settings.json`.
+          """)
+          Path("RELEASE_BODY.md").write_text(body, encoding="utf-8")
+          PY
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body_path: RELEASE_BODY.md
+          generate_release_notes: true
+          prerelease: ${{ needs.prepare.outputs.is_prerelease }}
+          fail_on_unmatched_files: true
+          files: release-assets/*
