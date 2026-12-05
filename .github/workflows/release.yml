@@ -769,3 +769,34 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ needs.prepare.outputs.is_prerelease }}
           fail_on_unmatched_files: false
+          
+  pypi-publish:
+    name: Publish to PyPI (Trusted Publishing)
+    needs: [prepare, release]
+    if: needs.prepare.outputs.do_release == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/snipstax/
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel & sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --outdir pypi-dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: pypi-dist/
+          skip-existing: true
