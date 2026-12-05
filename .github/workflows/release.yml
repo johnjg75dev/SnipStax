@@ -194,11 +194,22 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $py = ".\.ci_venv\Scripts\python.exe"
-          New-Item -ItemType Directory -Force -Path "build\work", "build\spec", "dist", "release_out" | Out-Null
+          $root = (Get-Location).Path
+          $py = Join-Path $root ".ci_venv\Scripts\python.exe"
+          $workDir = Join-Path $root "build\work"
+          $specDir = Join-Path $root "build\spec"
+          $distDir = Join-Path $root "dist"
+          $outDir = Join-Path $root "release_out"
+          $iconFile = Join-Path $root "build\app.ico"
+          $entryFile = Join-Path $root "src\main.py"
 
+          New-Item -ItemType Directory -Force -Path $workDir, $specDir, $distDir, $outDir | Out-Null
+
+          $env:CI_ICON_OUT = $iconFile
           @'
+          import os
           from PIL import Image, ImageDraw
+
           size = 256
           img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
           d = ImageDraw.Draw(img)
@@ -209,7 +220,7 @@ jobs:
           d.line((56, 160, 56, 200, 96, 200), fill=c, width=16)
           d.line((160, 200, 200, 200, 200, 160), fill=c, width=16)
           d.rectangle((88, 88, 168, 168), outline=(248, 250, 252, 235), width=12)
-          img.save("build/app.ico", format="ICO", sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
+          img.save(os.environ["CI_ICON_OUT"], format="ICO", sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
           '@ | & $py -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -219,10 +230,10 @@ jobs:
             "--clean",
             "--noconsole",
             "--name", "SnipStackOCR",
-            "--icon", "build\app.ico",
-            "--distpath", "dist",
-            "--workpath", "build\work",
-            "--specpath", "build\spec",
+            "--icon", $iconFile,
+            "--distpath", $distDir,
+            "--workpath", $workDir,
+            "--specpath", $specDir,
             "--hidden-import", "pystray._win32",
             "--hidden-import", "pynput.keyboard._win32",
             "--hidden-import", "pynput.mouse._win32",
@@ -244,14 +255,14 @@ jobs:
           }
 
           if ($env:VAR_PYTORCH -ne "none") {
-            $argsList += @("--collect-all", "transformers", "--collect-all", "accelerate")
-            foreach ($pkg in @(
-              "torch", "torchvision", "transformers", "huggingface_hub",
-              "tokenizers", "safetensors", "accelerate", "numpy", "pillow",
-              "packaging", "pyyaml", "requests", "tqdm", "regex", "filelock"
-            )) {
-              $argsList += @("--copy-metadata", $pkg)
-            }
+            $argsList += @(
+              "--collect-all", "transformers",
+              "--collect-all", "accelerate",
+              "--recursive-copy-metadata", "torch",
+              "--recursive-copy-metadata", "torchvision",
+              "--recursive-copy-metadata", "transformers",
+              "--recursive-copy-metadata", "accelerate"
+            )
           } else {
             foreach ($m in @("torch", "torchvision", "torchaudio", "transformers", "accelerate", "huggingface_hub", "safetensors")) {
               $argsList += @("--exclude-module", $m)
@@ -259,7 +270,7 @@ jobs:
           }
 
           if ($env:VAR_DOCLING -eq "true") {
-            $argsList += @("--collect-all", "docling_core")
+            $argsList += @("--collect-all", "docling_core", "--recursive-copy-metadata", "docling-core")
           } else {
             $argsList += @("--exclude-module", "docling_core")
           }
@@ -268,7 +279,7 @@ jobs:
             $argsList += @("--exclude-module", $m)
           }
 
-          $argsList += "src\main.py"
+          $argsList += $entryFile
 
           & $py @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
