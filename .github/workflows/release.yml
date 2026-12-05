@@ -416,9 +416,18 @@ jobs:
           }
 
           if ($env:VAR_PYTORCH -ne "none") {
+            # NOTE: --collect-all torchvision is REQUIRED. torchvision loads its compiled
+            # ops (_C_stable*.pyd) at RUNTIME via torch.ops.load_library() using a path
+            # found next to torchvision.__file__, which PyInstaller's static analysis
+            # cannot see as an import dependency. Without the binary in the bundle,
+            # torchvision/_meta_registrations.py fails to register ops (e.g.
+            # "RuntimeError: operator torchvision::nms does not exist") and transformers
+            # surfaces it as "Could not import module 'AutoProcessor'".
             $argsList += @(
               "--collect-all", "transformers",
               "--collect-all", "accelerate",
+              "--collect-all", "torch",
+              "--collect-all", "torchvision",
               "--recursive-copy-metadata", "torch",
               "--recursive-copy-metadata", "torchvision",
               "--recursive-copy-metadata", "transformers",
@@ -456,6 +465,20 @@ jobs:
           foreach ($sub in @("SnipStax\_internal\torch\include", "SnipStax\_internal\torch\share", "SnipStax\_internal\torch\test")) {
             $p = Join-Path $distDir $sub
             if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+          }
+
+          # Packaging guard (non-fatal): torchvision's compiled ops must be present in VLM bundles.
+          # torchvision loads _C_stable*.pyd at RUNTIME via torch.ops.load_library(), so PyInstaller's
+          # static analysis alone does not collect it. If it is missing, transformers raises
+          # "Could not import module 'AutoProcessor'" whenever a VLM model is selected.
+          if ($env:VAR_PYTORCH -ne "none") {
+            $tvDir = Join-Path $distDir "SnipStax\_internal\torchvision"
+            if (Test-Path $tvDir) {
+              $tvOps = Get-ChildItem -Path $tvDir -Filter "_C_stable*.pyd" -File -ErrorAction SilentlyContinue
+              if (-not $tvOps) {
+                Write-Warning "torchvision native ops (_C_stable*.pyd) are MISSING from dist\SnipStax\_internal\torchvision. Local VLM models will fail to load with 'Could not import module AutoProcessor' (root cause: 'operator torchvision::nms does not exist'). Ensure PyInstaller is run with --collect-all torchvision."
+              }
+            }
           }
 
       - name: Build Windows MSI installer (WiX Toolset v3.14)

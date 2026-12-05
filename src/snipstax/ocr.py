@@ -229,7 +229,30 @@ class OCREngine:
         self.unload()
         log(f"Loading OCR model '{repo_id}' on {device} ({dtype})...")
 
-        from transformers import AutoProcessor
+        try:
+            from transformers import AutoProcessor
+        except ImportError as exc:
+            # transformers' lazy loader masks every root cause behind
+            # "Could not import module 'AutoProcessor'". Unwrap the exception chain
+            # so the real problem (e.g. torchvision native ops missing, torch/torchvision
+            # out of sync) is actually visible in the log and user-facing error.
+            root = exc
+            for _ in range(5):
+                nxt = root.__cause__ or root.__context__
+                if nxt is None or nxt is root:
+                    break
+                root = nxt
+            detail = f"{type(root).__name__}: {root}"
+            log(f"Transformers import failed for '{repo_id}': {detail}")
+            raise RuntimeError(
+                f"Failed to initialize the Transformers OCR stack for '{repo_id}'.\n"
+                f"Underlying import error: {detail}\n"
+                "This usually means the Hugging Face stack is incomplete or broken — e.g. "
+                "torch/torchvision native extensions were not bundled (packaged builds need "
+                "'--collect-all torch torchvision'), or torch and torchvision are out "
+                "of sync.\nFix with:\n    pip install -U torch torchvision "
+                "\"transformers>=5.0.0\" accelerate"
+            ) from exc
 
         proc_kwargs: Dict[str, Any] = {}
         if trust_rc:
