@@ -76,11 +76,12 @@ def test_llama_worker_entrypoint(tmp_path, normal_image, monkeypatch):
     assert "bad DLL" in json.loads(response.read_text())["error"]
 
 
-def test_llama_native_requires_windows(normal_image):
+def test_llama_native_requires_windows(normal_image, monkeypatch):
     import os
     from snipstax.llama_native import run_ocr
-    if os.name == "nt":
-        pytest.skip("platform-specific error only")
+    # The "requires 64-bit Windows" guard is unreachable on a 64-bit Windows host,
+    # so simulate an unsupported platform instead of skipping the guard entirely.
+    monkeypatch.setattr(os, "name", "posix")
     with pytest.raises(RuntimeError, match="64-bit Windows"):
         run_ocr("", "", "", normal_image, "read", 10)
 
@@ -97,8 +98,8 @@ def test_llama_native_opt_in_end_to_end(settings_mgr, normal_image):
     import os
     from snipstax.ocr import OCREngine
     names = ("SNIPSTAX_LLAMA_DLL_DIR", "SNIPSTAX_LLAMA_MODEL", "SNIPSTAX_LLAMA_MMPROJ")
-    if os.name != "nt" or not all(os.environ.get(name) for name in names):
-        pytest.skip("requires Windows, llama.cpp v1.1.1 DLLs and compatible GGUF model/projector")
+    if not all(os.environ.get(name) for name in names):
+        pytest.skip("requires Windows, llama.cpp DLLs and compatible GGUF model/projector")
     cfg = dict(zip(("llama_dll_folder", "llama_model_path", "llama_projector_path"), (os.environ[name] for name in names)))
     cfg.update({"prompt": "Describe the image briefly.", "max_new_tokens": 32})
     text, label = OCREngine(settings_mgr)._run_llama_cpp(normal_image, cfg)
