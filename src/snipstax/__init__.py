@@ -1,3 +1,3 @@
-"""SnipStax (SnipStax OCR) — Background Windows Screenshot, Virtual Stack & OCR."""
+"""SnipStax — Background Windows Screenshot, Virtual Stack & OCR."""
 
-__version__ = "2.0.2"
+__version__ = "2.1.2"

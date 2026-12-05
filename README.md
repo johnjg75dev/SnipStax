@@ -1,4 +1,4 @@
-# SnipStax (SnipStax OCR)
+# SnipStax
 
 [![PyPI version](https://img.shields.io/pypi/v/snipstax?label=PyPI&color=3775A9)](https://pypi.org/project/snipstax/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/snipstax)](https://pypi.org/project/snipstax/)
@@ -56,7 +56,7 @@ Download prebuilt binaries from **[GitHub Releases](https://github.com/johnjg75d
 | **`vlm-cuda-cu128`** | Ultra-compressed `.7z` *(split `.7z.001` if >2 GiB)* | **PyTorch CUDA 12.8 + All Local VLMs** + RapidOCR + Remote | Full NVIDIA GPU acceleration *(extract with 7-Zip)* |
 
 > **Notes:**
-> - **`.msi` Installers** install to `C:\Program Files\SnipStax OCR\`, add Start Menu & Desktop shortcuts, and support in-place upgrades.
+> - **`.msi` Installers** install to `C:\Program Files\SnipStax\`, add Start Menu & Desktop shortcuts, and support in-place upgrades.
 > - **Local Hugging Face VLM weights** download on first use to `%USERPROFILE%\.cache\huggingface\`.
 > - **Checksums:** Every release includes `SHA256SUMS.txt` to verify downloads.
 
@@ -152,7 +152,23 @@ Configure your backend in **Settings → OCR & Open-Weight Models**:
 │   └── snipstax/
 │       ├── __init__.py           # Package version (__version__)
 │       ├── __main__.py           # Module entry point (pythonw -m snipstax)
-│       └── main.py               # Main tray app, snip overlay, virtual stack & OCR engine
+│       ├── main.py               # Composition root & entry point (main())
+│       ├── paths.py              # App paths & data-directory creation side effects
+│       ├── logutil.py            # pythonw stdio redirect, logging, DPI awareness, message box
+│       ├── deps.py               # Dependency guard (re-exports mss/PIL/pystray/pynput)
+│       ├── win32.py              # Win32 ctypes wrappers (clipboard, windows, cursor)
+│       ├── shortcut.py           # Desktop shortcut creation (frozen-EXE aware)
+│       ├── config.py             # Settings, hotkey definitions & OCR model registry
+│       ├── hotkeys.py            # Hotkey parsing & global input listener (pynput)
+│       ├── capture.py            # Screen capture engine (mss)
+│       ├── stack.py              # Virtual stack engine (LIFO/FIFO, rewind, clipboard sync)
+│       ├── ocr.py                # OCR engine (RapidOCR, local VLMs, remote endpoints)
+│       ├── toast.py              # Non-activating toast notifications
+│       ├── overlay.py            # Drag-to-snip multi-monitor overlay
+│       ├── dialogs.py            # OCR result viewer & stack/session viewer windows
+│       ├── settings_ui.py        # Tabbed settings window
+│       ├── tray_icon.py          # Dynamic tray icon renderer
+│       └── app.py                # SnipStaxApp controller (tray, hotkeys & dispatch)
 ├── pyproject.toml                # PEP 621 / PEP 639 package config & gui-scripts entry points
 ├── requirements.txt
 ├── requirements-rapidocr.txt
@@ -178,7 +194,7 @@ snipstax
 
 ## Configuration, Logs & Troubleshooting
 
-- **Settings File:** `%APPDATA%\SnipStaxOCR\settings.json`
-- **Log File:** `%LOCALAPPDATA%\SnipStaxOCR\app.log` *(check here if running silently via `snipstax`, `pythonw.exe`, or `.exe`)*
+- **Settings File:** `%APPDATA%\SnipStax\settings.json`
+- **Log File:** `%LOCALAPPDATA%\SnipStax\app.log` *(check here if running silently via `snipstax`, `pythonw.exe`, or `.exe`)*
 - **Windows Defender False Positives:** Unsigned PyInstaller `--onefile` executables using global keyboard hooks (`pynput`) can occasionally trigger heuristic warnings. Use `pip install snipstax`, the `.msi` installer, or add a folder exclusion.
 - **`PrintScreen` Hotkey:** Windows 11 reserves `PrintScreen` for the built-in Snipping Tool by default. Either keep the default `Ctrl+Alt+...` hotkeys or disable *"Use the Print screen key to open screen capture"* in **Windows Settings → Accessibility → Keyboard**.

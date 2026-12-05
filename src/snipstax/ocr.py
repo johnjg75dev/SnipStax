@@ -1,0 +1,555 @@
+"""OCR engine (6 open-weight local models + custom HF + remote endpoints).
+
+Extracted verbatim from src/snipstax/main.py section 9/10 (original
+lines 1403-1405 and 1407-1934). Heavy imports (torch, transformers,
+rapidocr, numpy, docling_core) stay lazy inside methods so no-CUDA /
+no-VLM installs keep working."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+from snipstax.config import OCR_MODELS_BY_KEY, SettingsManager
+from snipstax.deps import Image
+from snipstax.logutil import log
+# ==============================================================================
+# 10. OCR ENGINE (6 OPEN-WEIGHT LOCAL MODELS + CUSTOM HF + REMOTE ENDPOINTS)
+# ==============================================================================
+
+def _prepare_ocr_image(img: Image.Image, min_side: int = 48, max_side: int = 2048) -> Image.Image:
+    """Keep tiny selections above patch thresholds and cap giant crops to prevent OOM."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    if max(w, h) > max_side:
+        scale = max_side / float(max(w, h))
+        rgb = rgb.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+        w, h = rgb.size
+    if min(w, h) < min_side:
+        scale = min_side / float(max(1, min(w, h)))
+        if scale <= 3.0:
+            rgb = rgb.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+        else:
+            # Pad small sliver cleanly onto white canvas so text isn't distorted
+            cw, ch = max(w + 16, min_side), max(h + 16, min_side)
+            canvas = Image.new("RGB", (cw, ch), (255, 255, 255))
+            canvas.paste(rgb, ((cw - w) // 2, (ch - h) // 2))
+            rgb = canvas
+    return rgb
+
+
+def _doctags_to_clean_text(raw: str) -> str:
+    """Convert Granite-Docling DocTags markup cleanly (uses docling_core if installed, else regex)."""
+    if "<doctag>" not in raw and "<loc_" not in raw:
+        return raw.strip()
+    try:
+        from docling_core.types.doc import DoclingDocument
+        from docling_core.types.doc.document import DocTagsDocument
+
+        doctags_doc = DocTagsDocument.from_doctags_and_image_pairs([raw], [])
+        doc = DoclingDocument.load_from_doctags(doctags_doc)
+        md = doc.export_to_markdown()
+        if md and md.strip():
+            return md.strip()
+    except Exception:
+        pass
+
+    text = re.sub(r"<loc_\d+>", "", raw)
+    text = re.sub(r"</?(?:doctag|document|page_header|page_footer|text|caption|footnote)>", "\n", text)
+    text = re.sub(r"<section_header_level_(\d+)>", lambda m: "\n" + "#" * int(m.group(1)) + " ", text)
+    text = re.sub(r"</section_header_level_\d+>", "\n", text)
+    text = re.sub(r"<list_item>", "\n- ", text)
+    text = re.sub(r"</list_item>", "", text)
+    text = re.sub(r"<code[^>]*>", "\n```\n", text)
+    text = re.sub(r"</code>", "\n```\n", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines()]
+    cleaned = "\n".join(ln for ln in lines if ln)
+    return cleaned.strip() or raw.strip()
+
+
+class OCREngine:
+    def __init__(self, settings_mgr: SettingsManager):
+        self.settings_mgr = settings_mgr
+        self._lock = threading.RLock()
+        self._loaded_signature: Optional[Tuple[str, str, str, bool]] = None
+        self._loaded_bundle: Any = None  # ("rapidocr", engine) or ("hf", backend, model, processor, device, dtype)
+
+    def is_model_loaded(self) -> bool:
+        with self._lock:
+            return self._loaded_bundle is not None
+
+    def loaded_label(self) -> str:
+        with self._lock:
+            if not self._loaded_signature:
+                return "None"
+            return self._loaded_signature[0]
+
+    def unload(self) -> None:
+        with self._lock:
+            if self._loaded_bundle is not None:
+                self._loaded_bundle = None
+                self._loaded_signature = None
+                try:
+                    import gc
+                    gc.collect()
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
+
+    def run_ocr(
+        self,
+        image: Image.Image,
+        override_backend: Optional[str] = None,
+        override_local_key: Optional[str] = None,
+    ) -> Tuple[str, str, float]:
+        """Returns (extracted_text, model_display_name, elapsed_seconds)."""
+        cfg = self.settings_mgr.get()
+        ocr_cfg = cfg["ocr"]
+        backend = override_backend or ocr_cfg.get("backend", "local")
+        t0 = time.perf_counter()
+
+        if backend == "remote":
+            text, label = self._run_remote(image, ocr_cfg)
+            return text, label, time.perf_counter() - t0
+
+        model_key = override_local_key or ocr_cfg.get("local_model_key", "rapidocr")
+        meta = OCR_MODELS_BY_KEY.get(model_key, OCR_MODELS_BY_KEY["rapidocr"])
+
+        if meta["backend"] == "rapidocr":
+            text = self._run_rapidocr(image, ocr_cfg.get("keep_loaded", True))
+            return text, meta["name"], time.perf_counter() - t0
+
+        text, label = self._run_transformers_local(image, meta, ocr_cfg)
+        return text, label, time.perf_counter() - t0
+
+    # --- RapidOCR (ONNX, Tiny CPU) ---
+    def _run_rapidocr(self, image: Image.Image, keep_loaded: bool) -> str:
+        try:
+            import numpy as np
+        except ImportError as exc:
+            raise RuntimeError(
+                "Missing dependency 'numpy' for RapidOCR.\nRun: pip install rapidocr onnxruntime numpy"
+            ) from exc
+
+        with self._lock:
+            sig = ("rapidocr", "cpu", "fp32", False)
+            if self._loaded_signature == sig and self._loaded_bundle is not None:
+                engine_kind, engine = self._loaded_bundle
+            else:
+                self.unload()
+                engine = None
+                engine_kind = "rapidocr"
+                try:
+                    from rapidocr import RapidOCR
+                    engine = RapidOCR()
+                except ImportError:
+                    try:
+                        from rapidocr_onnxruntime import RapidOCR as RapidOCRLegacy
+                        engine = RapidOCRLegacy()
+                        engine_kind = "rapidocr_legacy"
+                    except ImportError as exc:
+                        raise RuntimeError(
+                            "RapidOCR is not installed.\nInstall it with:\n    pip install rapidocr onnxruntime numpy"
+                        ) from exc
+                if keep_loaded:
+                    self._loaded_signature = sig
+                    self._loaded_bundle = (engine_kind, engine)
+
+            prep = _prepare_ocr_image(image, min_side=24, max_side=3200)
+            arr = np.array(prep)
+            # rapidocr_onnxruntime expects BGR or RGB, PIL RGB works well (convert RGB->BGR for legacy)
+            if engine_kind == "rapidocr_legacy":
+                arr = arr[:, :, ::-1]
+                result, _ = engine(arr)
+                if not result:
+                    return ""
+                lines = [str(item[1]) for item in result if len(item) >= 2 and item[1]]
+            else:
+                result = engine(arr)
+                txts = getattr(result, "txts", None)
+                if not txts:
+                    return ""
+                lines = [str(t) for t in txts if t]
+
+            if not keep_loaded:
+                self.unload()
+            return "\n".join(lines).strip()
+
+    # --- Hugging Face Transformers Open-Weight OCR Models ---
+    def _resolve_device_and_dtype(self, torch_mod: Any, req_device: str, req_dtype: str):
+        if req_device == "auto":
+            device = "cuda" if torch_mod.cuda.is_available() else "cpu"
+        elif req_device == "cuda" and not torch_mod.cuda.is_available():
+            device = "cpu"
+        else:
+            device = req_device
+
+        if req_dtype == "bfloat16":
+            dtype = torch_mod.bfloat16
+        elif req_dtype == "float16":
+            dtype = torch_mod.float16
+        elif req_dtype == "float32":
+            dtype = torch_mod.float32
+        else:
+            if device == "cuda":
+                dtype = torch_mod.bfloat16 if torch_mod.cuda.is_bf16_supported() else torch_mod.float16
+            else:
+                dtype = torch_mod.float32
+        return device, dtype
+
+    def _load_transformers_bundle(self, repo_id: str, backend_kind: str, ocr_cfg: Dict[str, Any]):
+        try:
+            import torch
+            import transformers
+        except ImportError as exc:
+            raise RuntimeError(
+                f"Local VLM '{repo_id}' requires PyTorch and Transformers.\n"
+                f"Install with:\n    pip install torch torchvision \"transformers>=5.0.0\" accelerate"
+            ) from exc
+
+        req_dev = ocr_cfg.get("device", "auto")
+        req_dt = ocr_cfg.get("dtype", "auto")
+        trust_rc = bool(ocr_cfg.get("trust_remote_code", False))
+        device, dtype = self._resolve_device_and_dtype(torch, req_dev, req_dt)
+        sig = (repo_id, device, str(dtype), trust_rc)
+
+        if self._loaded_signature == sig and self._loaded_bundle is not None:
+            return self._loaded_bundle, torch
+
+        self.unload()
+        log(f"Loading OCR model '{repo_id}' on {device} ({dtype})...")
+
+        from transformers import AutoProcessor
+
+        proc_kwargs: Dict[str, Any] = {}
+        if trust_rc:
+            proc_kwargs["trust_remote_code"] = True
+        processor = AutoProcessor.from_pretrained(repo_id, **proc_kwargs)
+
+        # Pick appropriate model class across Transformers 4.x and 5.x
+        model_cls = None
+        if backend_kind == "transformers_glm_ocr":
+            model_cls = getattr(transformers, "GlmOcrForConditionalGeneration", None)
+        elif backend_kind == "transformers_lighton_ocr":
+            model_cls = getattr(transformers, "LightOnOcrForConditionalGeneration", None)
+
+        if model_cls is None:
+            model_cls = getattr(transformers, "AutoModelForImageTextToText", None)
+        if model_cls is None:
+            model_cls = getattr(transformers, "AutoModelForVision2Seq", None)
+        if model_cls is None:
+            raise RuntimeError(
+                f"Your installed transformers ({transformers.__version__}) lacks AutoModelForImageTextToText. "
+                "Please upgrade: pip install -U \"transformers>=5.0.0\""
+            )
+
+        load_kwargs: Dict[str, Any] = {}
+        # Transformers 5.x prefers dtype=..., 4.x uses torch_dtype=...
+        tf_major = int(str(transformers.__version__).split(".")[0]) if transformers.__version__ else 4
+        if tf_major >= 5:
+            load_kwargs["dtype"] = dtype
+        else:
+            load_kwargs["torch_dtype"] = dtype
+
+        if device == "cuda":
+            load_kwargs["device_map"] = "auto"
+        if trust_rc:
+            load_kwargs["trust_remote_code"] = True
+
+        try:
+            model = model_cls.from_pretrained(repo_id, **load_kwargs)
+        except KeyError as exc:
+            raise RuntimeError(
+                f"Model '{repo_id}' is not supported by transformers {transformers.__version__} ({exc}).\n"
+                "Try upgrading: pip install -U \"transformers>=5.0.0\" accelerate"
+            ) from exc
+        except ValueError as exc:
+            if not trust_rc and "trust_remote_code" in str(exc).lower():
+                load_kwargs["trust_remote_code"] = True
+                model = model_cls.from_pretrained(repo_id, **load_kwargs)
+            else:
+                raise
+
+        if device != "cuda":
+            model = model.to(device)
+        model.eval()
+
+        bundle = ("hf", backend_kind, model, processor, device, dtype)
+        if ocr_cfg.get("keep_loaded", True):
+            self._loaded_signature = sig
+            self._loaded_bundle = bundle
+        return bundle, torch
+
+    def _run_transformers_local(
+        self, image: Image.Image, meta: Dict[str, str], ocr_cfg: Dict[str, Any]
+    ) -> Tuple[str, str]:
+        is_custom = meta["key"] == "custom_hf"
+        repo_id = (ocr_cfg.get("custom_hf_model_id", "") if is_custom else meta["repo_id"]).strip()
+        if not repo_id:
+            raise ValueError("Custom Hugging Face Model ID is empty in OCR Settings.")
+
+        backend_kind = meta["backend"]
+        max_tokens = max(64, int(ocr_cfg.get("max_new_tokens", 2048)))
+        prep = _prepare_ocr_image(image, min_side=48, max_side=2048)
+
+        with self._lock:
+            bundle, torch = self._load_transformers_bundle(repo_id, backend_kind, ocr_cfg)
+            _, _, model, processor, device, dtype = bundle
+            model_device = getattr(model, "device", device)
+            model_dtype = getattr(model, "dtype", dtype)
+
+            with torch.inference_mode():
+                if backend_kind == "transformers_got_ocr":
+                    inputs = processor(prep, return_tensors="pt")
+                    inputs = self._move_inputs(inputs, model_device, model_dtype)
+                    gen_ids = model.generate(
+                        **inputs,
+                        do_sample=False,
+                        tokenizer=processor.tokenizer,
+                        stop_strings="",
+                        max_new_tokens=max_tokens,
+                    )
+                    prompt_len = inputs["input_ids"].shape[1]
+                    text = processor.decode(gen_ids[0, prompt_len:], skip_special_tokens=True)
+
+                elif backend_kind == "transformers_lighton_ocr":
+                    messages = [{"role": "user", "content": [{"type": "image", "image": prep}]}]
+                    inputs = self._apply_chat_inputs(processor, messages, prep)
+                    inputs = self._move_inputs(inputs, model_device, model_dtype)
+                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+                    prompt_len = inputs["input_ids"].shape[1]
+                    text = processor.decode(gen_ids[0, prompt_len:], skip_special_tokens=True)
+
+                elif backend_kind == "transformers_glm_ocr":
+                    prompt_text = meta.get("prompt") or "Text Recognition:"
+                    messages = [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "image", "image": prep},
+                                {"type": "text", "text": prompt_text},
+                            ],
+                        }
+                    ]
+                    inputs = self._apply_chat_inputs(processor, messages, prep)
+                    inputs.pop("token_type_ids", None)
+                    inputs = self._move_inputs(inputs, model_device, model_dtype)
+                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+                    prompt_len = inputs["input_ids"].shape[1]
+                    text = processor.decode(gen_ids[0, prompt_len:], skip_special_tokens=True)
+
+                elif backend_kind == "transformers_granite_docling":
+                    prompt_text = meta.get("prompt") or "Convert this page to docling."
+                    messages = [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "image"},
+                                {"type": "text", "text": prompt_text},
+                            ],
+                        }
+                    ]
+                    prompt = processor.apply_chat_template(messages, add_generation_prompt=True)
+                    inputs = processor(text=prompt, images=[prep], return_tensors="pt")
+                    inputs = self._move_inputs(inputs, model_device, model_dtype)
+                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+                    prompt_len = inputs["input_ids"].shape[1]
+                    raw_doc = processor.batch_decode(gen_ids[:, prompt_len:], skip_special_tokens=False)[0]
+                    raw_doc = raw_doc.replace("<end_of_utterance>", "").replace("<|end_of_text|>", "").strip()
+                    text = _doctags_to_clean_text(raw_doc)
+
+                else:
+                    # Generalist VLM (Qwen3-VL-2B-Instruct or Custom HF VLM)
+                    if is_custom:
+                        prompt_text = (ocr_cfg.get("custom_hf_prompt") or ocr_cfg.get("prompt") or "").strip()
+                    else:
+                        prompt_text = (ocr_cfg.get("prompt") or meta.get("prompt") or "").strip()
+                    if not prompt_text:
+                        prompt_text = "Extract all visible text from this image accurately. Output only the extracted text."
+
+                    messages = [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "image", "image": prep},
+                                {"type": "text", "text": prompt_text},
+                            ],
+                        }
+                    ]
+                    inputs = self._apply_chat_inputs(processor, messages, prep)
+                    inputs.pop("token_type_ids", None)
+                    inputs = self._move_inputs(inputs, model_device, model_dtype)
+                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+                    prompt_len = inputs["input_ids"].shape[1]
+                    text = processor.batch_decode(
+                        gen_ids[:, prompt_len:],
+                        skip_special_tokens=True,
+                        clean_up_tokenization_spaces=False,
+                    )[0]
+
+        if not ocr_cfg.get("keep_loaded", True):
+            self.unload()
+
+        label = repo_id if is_custom else meta["name"]
+        return text.strip(), label
+
+    @staticmethod
+    def _apply_chat_inputs(processor: Any, messages: List[Dict[str, Any]], pil_img: Image.Image):
+        try:
+            return processor.apply_chat_template(
+                messages,
+                tokenize=True,
+                add_generation_prompt=True,
+                return_dict=True,
+                return_tensors="pt",
+            )
+        except Exception:
+            # Fallback for processors expecting tokenize=False + explicit images=
+            clean_msgs = []
+            for m in messages:
+                new_content = []
+                for item in m.get("content", []):
+                    if item.get("type") == "image":
+                        new_content.append({"type": "image"})
+                    else:
+                        new_content.append(item)
+                clean_msgs.append({"role": m["role"], "content": new_content})
+            prompt_str = processor.apply_chat_template(clean_msgs, tokenize=False, add_generation_prompt=True)
+            return processor(text=[prompt_str], images=[pil_img], padding=True, return_tensors="pt")
+
+    @staticmethod
+    def _move_inputs(inputs: Any, device: Any, dtype: Any) -> Dict[str, Any]:
+        moved: Dict[str, Any] = {}
+        for k, v in dict(inputs).items():
+            if hasattr(v, "is_floating_point") and v.is_floating_point():
+                moved[k] = v.to(device=device, dtype=dtype)
+            elif hasattr(v, "to"):
+                moved[k] = v.to(device=device)
+            else:
+                moved[k] = v
+        return moved
+
+    # --- Remote Endpoint (Zero Extra Dependencies via stdlib urllib) ---
+    def _run_remote(self, image: Image.Image, ocr_cfg: Dict[str, Any]) -> Tuple[str, str]:
+        url = (ocr_cfg.get("remote_url") or "").strip()
+        if not url:
+            raise ValueError("Remote OCR Endpoint URL is empty in OCR Settings.")
+
+        preset = ocr_cfg.get("remote_preset", "openai_compat")
+        api_key = (ocr_cfg.get("remote_api_key") or "").strip()
+        model_name = (ocr_cfg.get("remote_model") or "glm-ocr").strip()
+        prompt = (ocr_cfg.get("prompt") or "Extract all visible text accurately.").strip()
+        timeout_s = max(5, int(ocr_cfg.get("remote_timeout_s", 60)))
+        max_tokens = max(64, int(ocr_cfg.get("max_new_tokens", 2048)))
+
+        prep = _prepare_ocr_image(image, min_side=24, max_side=2400)
+        buf = io.BytesIO()
+        prep.save(buf, format="PNG")
+        b64_png = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        if preset == "ollama":
+            payload: Dict[str, Any] = {
+                "model": model_name,
+                "stream": False,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": prompt,
+                        "images": [b64_png],
+                    }
+                ],
+            }
+        elif preset == "custom_json":
+            payload = {
+                "model": model_name,
+                "prompt": prompt,
+                "image_base64": b64_png,
+                "mime_type": "image/png",
+            }
+        else:
+            # Standard OpenAI-Compatible /v1/chat/completions (vLLM, Ollama, LM Studio, OpenRouter, llama-server)
+            payload = {
+                "model": model_name,
+                "max_tokens": max_tokens,
+                "temperature": 0.0,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/png;base64,{b64_png}"},
+                            },
+                        ],
+                    }
+                ],
+            }
+
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw_body = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:500]
+            except Exception:
+                pass
+            raise RuntimeError(f"Remote OCR HTTP {exc.code}: {err_body or exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Remote OCR connection failed: {exc.reason}") from exc
+
+        try:
+            data = json.loads(raw_body)
+        except Exception:
+            return raw_body.strip(), f"Remote ({model_name})"
+
+        text = self._extract_text_from_remote_json(data)
+        return text.strip(), f"Remote ({model_name})"
+
+    @staticmethod
+    def _extract_text_from_remote_json(data: Any) -> str:
+        if isinstance(data, str):
+            return data
+        if isinstance(data, dict):
+            # OpenAI chat completions
+            if "choices" in data and isinstance(data["choices"], list) and data["choices"]:
+                choice = data["choices"][0]
+                msg = choice.get("message") or {}
+                content = msg.get("content", "")
+                if isinstance(content, list):
+                    return "\n".join(
+                        p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
+                    )
+                if isinstance(content, str) and (content or "text" not in choice):
+                    return content
+                if "text" in choice:
+                    return str(choice["text"])
+            # Ollama /api/chat
+            if "message" in data and isinstance(data["message"], dict) and "content" in data["message"]:
+                return str(data["message"]["content"])
+            # Generic JSON keys
+            for key in ("text", "ocr_text", "result", "output", "response"):
+                if key in data and data[key] is not None:
+                    return str(data[key])
+        return json.dumps(data, indent=2)

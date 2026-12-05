@@ -70,6 +70,7 @@ jobs:
               {
                   "bit": 1,
                   "id": "core-remote",
+                  "asset_slug": "Core-Remote",
                   "label": "Core + Remote OCR",
                   "bundle": "onefile",
                   "rapidocr": False,
@@ -80,6 +81,7 @@ jobs:
               {
                   "bit": 2,
                   "id": "rapidocr-cpu",
+                  "asset_slug": "RapidOCR-CPU",
                   "label": "Core + RapidOCR CPU",
                   "bundle": "onefile",
                   "rapidocr": True,
@@ -90,6 +92,7 @@ jobs:
               {
                   "bit": 4,
                   "id": "vlm-cpu",
+                  "asset_slug": "VLM-CPU",
                   "label": "Core + Local VLMs CPU",
                   "bundle": "onedir",
                   "rapidocr": True,
@@ -100,6 +103,7 @@ jobs:
               {
                   "bit": 8,
                   "id": "vlm-cuda-cu128",
+                  "asset_slug": "VLM-CUDA-cu128",
                   "label": "Core + Local VLMs CUDA 12.8",
                   "bundle": "onedir",
                   "rapidocr": True,
@@ -119,7 +123,11 @@ jobs:
               min_num = int(m.group("min"))
               stage_num = int(m.group("stage"))
               tag_mask = int(m.group("mask")) if m.group("mask") is not None else all_mask
-              base_tag = f"{m.group('prefix') + '-' if m.group('prefix') else ''}v{maj}.{min_num}.{stage_num}"
+              raw_prefix = (m.group("prefix") or "").strip()
+              if raw_prefix.lower() in ("", "snipstax", "snipstack", "snipstaxocr", "snipstackocr"):
+                  base_tag = f"v{maj}.{min_num}.{stage_num}"
+              else:
+                  base_tag = f"{raw_prefix}-v{maj}.{min_num}.{stage_num}"
               # MSI ProductVersion requires numeric Major(<=255).Minor(<=255).Build(<=65535)
               msi_version = f"{min(255, maj)}.{min(255, min_num)}.{min(65535, stage_num)}"
           else:
@@ -153,9 +161,42 @@ jobs:
               out.write(f"matrix={json.dumps({'include': variants})}\n")
           PY
 
+  test:
+    name: Unit Tests (Windows, no CUDA)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies (core + pytest only — no torch/CUDA)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run unit tests (asserts no CUDA modules are imported)
+        shell: pwsh
+        run: |
+          python -m pytest tests -q --junitxml=test-results.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-test-results
+          path: test-results.xml
+          if-no-files-found: warn
+          retention-days: 7
+
   build:
     name: Build (${{ matrix.id }})
-    needs: prepare
+    needs: [prepare, test]
     if: needs.prepare.outputs.has_builds == 'true'
     runs-on: windows-latest
     strategy:
@@ -167,6 +208,7 @@ jobs:
       FILE_TAG: ${{ needs.prepare.outputs.file_tag }}
       MSI_VERSION: ${{ needs.prepare.outputs.msi_version }}
       VAR_ID: ${{ matrix.id }}
+      VAR_SLUG: ${{ matrix.asset_slug }}
       VAR_LABEL: ${{ matrix.label }}
       VAR_BUNDLE: ${{ matrix.bundle }}
       VAR_RAPIDOCR: ${{ matrix.rapidocr }}
@@ -192,16 +234,54 @@ jobs:
           }
           @'
           from pathlib import Path
-          p = Path("src/snipstax/main.py")
-          txt = p.read_text(encoding="utf-8")
-          if 'getattr(sys, "frozen", False)' not in txt and "getattr(sys, 'frozen', False)" not in txt:
-              if Path("build_exe.py").exists():
-                  import build_exe
-                  ok, msg = build_exe.patch_src_main_for_frozen()
-                  print(msg)
+
+          marker_a = 'getattr(sys, "frozen", False)'
+          marker_b = "getattr(sys, 'frozen', False)"
+          found = None
+          for p in sorted(Path("src/snipstax").rglob("*.py")):
+              txt = p.read_text(encoding="utf-8")
+              if marker_a in txt or marker_b in txt:
+                  found = p
+                  break
+          if found is None:
+              raise SystemExit("src/snipstax/ is missing the frozen-EXE shortcut support ('getattr(sys, \"frozen\", False)'). Apply it in source before releasing.")
+          print(f"OK: frozen-EXE shortcut support present in {found}")
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m py_compile src/snipstax/main.py
+          python -m compileall -q src/snipstax
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Resolve tkinter from-imports (regression guard)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          @'
+          import ast
+          import importlib
+          import sys
+          from pathlib import Path
+
+          targets = sorted(str(p) for p in Path("src/snipstax").rglob("*.py"))
+          bad = []
+          for target in targets:
+              with open(target, "r", encoding="utf-8") as f:
+                  tree = ast.parse(f.read(), filename=target)
+
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.ImportFrom) and node.module == "tkinter" and (node.level or 0) == 0:
+                      for alias in node.names:
+                          try:
+                              importlib.import_module(f"tkinter.{alias.name}")
+                          except ModuleNotFoundError:
+                              if not hasattr(importlib.import_module("tkinter"), alias.name):
+                                  bad.append((target, alias.name, node.lineno))
+
+          if bad:
+              for target, name, lineno in bad:
+                  print(f"ERROR: cannot import name '{name}' from 'tkinter' at {target}:{lineno}")
+              sys.exit(1)
+          print(f"OK: all tkinter from-imports in {len(targets)} file(s) under src/snipstax resolve")
+          '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create clean build venv, install deps & strip debug/dev bloat
@@ -300,11 +380,12 @@ jobs:
             "--noconfirm",
             "--clean",
             "--noconsole",
-            "--name", "SnipStaxOCR",
+            "--name", "SnipStax",
             "--icon", $iconFile,
             "--distpath", $distDir,
             "--workpath", $workDir,
             "--specpath", $specDir,
+            "--paths", "src",
             "--hidden-import", "pystray._win32",
             "--hidden-import", "pynput.keyboard._win32",
             "--hidden-import", "pynput.mouse._win32",
@@ -372,7 +453,7 @@ jobs:
           Remove-Item -Recurse -Force ".ci_venv", "build\work" -ErrorAction SilentlyContinue
           Get-ChildItem -Path $distDir -Recurse -Include "*.pdb", "*.lib", "*.a", "*.exp", "*.ilk" -File -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
-          foreach ($sub in @("SnipStaxOCR\_internal\torch\include", "SnipStaxOCR\_internal\torch\share", "SnipStaxOCR\_internal\torch\test")) {
+          foreach ($sub in @("SnipStax\_internal\torch\include", "SnipStax\_internal\torch\share", "SnipStax\_internal\torch\test")) {
             $p = Join-Path $distDir $sub
             if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
           }
@@ -400,12 +481,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $wixObjDir | Out-Null
 
           $iconFile = Join-Path $root "build\app.ico"
-          $baseName = "SnipStaxOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
-          $msiOut = Join-Path $root "release_out\$baseName.msi"
+          $baseName = "SnipStax-$($env:FILE_TAG)-$($env:VAR_SLUG)-Win64"
+          $msiOut = Join-Path $root "release_out\$baseName-Installer.msi"
           $repoUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)"
 
           # Generate License.rtf from LICENSE (or fallback) for WiX UI
-          $licRaw = if (Test-Path "LICENSE") { Get-Content "LICENSE" -Raw -Encoding UTF8 } else { "MIT License - SnipStax OCR" }
+          $licRaw = if (Test-Path "LICENSE") { Get-Content "LICENSE" -Raw -Encoding UTF8 } else { "MIT License - SnipStax" }
           $licEsc = $licRaw.Replace("\", "\\").Replace("{", "\{").Replace("}", "\}")
           $licEsc = ($licEsc -split "`r?`n") -join "\par`r`n"
           $licRtf = Join-Path $msiWork "License.rtf"
@@ -415,23 +496,23 @@ jobs:
           $wixObjs = @()
 
           if ($env:VAR_BUNDLE -eq "onefile") {
-            $exePath = Join-Path $root "dist\SnipStaxOCR.exe"
+            $exePath = Join-Path $root "dist\SnipStax.exe"
             if (-not (Test-Path $exePath)) { throw "Expected EXE missing: $exePath" }
 
             $wxsContent = @'
           <?xml version="1.0" encoding="UTF-8"?>
           <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
             <Product Id="*"
-                     Name="SnipStax OCR ($(var.VariantLabel))"
+                     Name="SnipStax ($(var.VariantLabel))"
                      Language="1033"
                      Version="$(var.AppVersion)"
-                     Manufacturer="SnipStax OCR"
+                     Manufacturer="SnipStax"
                      UpgradeCode="8A7E2D4C-4B61-4F92-A3E1-9D5C621B40F8">
               <Package InstallerVersion="500"
                        Compressed="yes"
                        InstallScope="perMachine"
                        Platform="x64"
-                       Description="SnipStax OCR Windows Installer ($(var.VariantLabel))" />
+                       Description="SnipStax Windows Installer ($(var.VariantLabel))" />
               <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
                             AllowSameVersionUpgrades="yes" />
               <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -444,15 +525,15 @@ jobs:
 
               <Directory Id="TARGETDIR" Name="SourceDir">
                 <Directory Id="ProgramFiles64Folder">
-                  <Directory Id="INSTALLFOLDER" Name="SnipStax OCR" />
+                  <Directory Id="INSTALLFOLDER" Name="SnipStax" />
                 </Directory>
                 <Directory Id="ProgramMenuFolder">
-                  <Directory Id="AppMenuFolder" Name="SnipStax OCR" />
+                  <Directory Id="AppMenuFolder" Name="SnipStax" />
                 </Directory>
                 <Directory Id="DesktopFolder" Name="Desktop" />
               </Directory>
 
-              <Feature Id="ProductFeature" Title="SnipStax OCR" Level="1">
+              <Feature Id="ProductFeature" Title="SnipStax" Level="1">
                 <ComponentGroupRef Id="AppFiles" />
                 <ComponentRef Id="AppShortcuts" />
               </Feature>
@@ -461,29 +542,29 @@ jobs:
             <Fragment>
               <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
                 <Component Id="MainExecutable" Guid="*">
-                  <File Id="SnipStaxOCRExe" Source="$(var.ExePath)" KeyPath="yes" />
+                  <File Id="SnipStaxExe" Source="$(var.ExePath)" KeyPath="yes" />
                 </Component>
               </ComponentGroup>
 
               <Component Id="AppShortcuts" Directory="AppMenuFolder" Guid="*">
                 <RegistryValue Root="HKCU"
-                               Key="Software\SnipStaxOCR"
+                               Key="Software\SnipStax"
                                Name="Installed"
                                Type="integer"
                                Value="1"
                                KeyPath="yes" />
                 <Shortcut Id="StartMenuShortcut"
                           Directory="AppMenuFolder"
-                          Name="SnipStax OCR"
+                          Name="SnipStax"
                           Description="Background Screenshot, Virtual Stack and OCR"
-                          Target="[INSTALLFOLDER]SnipStaxOCR.exe"
+                          Target="[INSTALLFOLDER]SnipStax.exe"
                           WorkingDirectory="INSTALLFOLDER"
                           Icon="AppIcon.ico" />
                 <Shortcut Id="DesktopShortcut"
                           Directory="DesktopFolder"
-                          Name="SnipStax OCR"
+                          Name="SnipStax"
                           Description="Background Screenshot, Virtual Stack and OCR"
-                          Target="[INSTALLFOLDER]SnipStaxOCR.exe"
+                          Target="[INSTALLFOLDER]SnipStax.exe"
                           WorkingDirectory="INSTALLFOLDER"
                           Icon="AppIcon.ico" />
                 <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
@@ -505,7 +586,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $wixObjs += $prodObj
           } else {
-            $srcDir = Join-Path $root "dist\SnipStaxOCR"
+            $srcDir = Join-Path $root "dist\SnipStax"
             if (-not (Test-Path $srcDir)) { throw "Expected directory missing: $srcDir" }
 
             $harvestWxs = Join-Path $msiWork "Harvest.wxs"
@@ -516,16 +597,16 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
             <Product Id="*"
-                     Name="SnipStax OCR ($(var.VariantLabel))"
+                     Name="SnipStax ($(var.VariantLabel))"
                      Language="1033"
                      Version="$(var.AppVersion)"
-                     Manufacturer="SnipStax OCR"
+                     Manufacturer="SnipStax"
                      UpgradeCode="8A7E2D4C-4B61-4F92-A3E1-9D5C621B40F8">
               <Package InstallerVersion="500"
                        Compressed="yes"
                        InstallScope="perMachine"
                        Platform="x64"
-                       Description="SnipStax OCR Windows Installer ($(var.VariantLabel))" />
+                       Description="SnipStax Windows Installer ($(var.VariantLabel))" />
               <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
                             AllowSameVersionUpgrades="yes" />
               <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -538,15 +619,15 @@ jobs:
 
               <Directory Id="TARGETDIR" Name="SourceDir">
                 <Directory Id="ProgramFiles64Folder">
-                  <Directory Id="INSTALLFOLDER" Name="SnipStax OCR" />
+                  <Directory Id="INSTALLFOLDER" Name="SnipStax" />
                 </Directory>
                 <Directory Id="ProgramMenuFolder">
-                  <Directory Id="AppMenuFolder" Name="SnipStax OCR" />
+                  <Directory Id="AppMenuFolder" Name="SnipStax" />
                 </Directory>
                 <Directory Id="DesktopFolder" Name="Desktop" />
               </Directory>
 
-              <Feature Id="ProductFeature" Title="SnipStax OCR" Level="1">
+              <Feature Id="ProductFeature" Title="SnipStax" Level="1">
                 <ComponentGroupRef Id="AppFiles" />
                 <ComponentRef Id="AppShortcuts" />
               </Feature>
@@ -555,23 +636,23 @@ jobs:
             <Fragment>
               <Component Id="AppShortcuts" Directory="AppMenuFolder" Guid="*">
                 <RegistryValue Root="HKCU"
-                               Key="Software\SnipStaxOCR"
+                               Key="Software\SnipStax"
                                Name="Installed"
                                Type="integer"
                                Value="1"
                                KeyPath="yes" />
                 <Shortcut Id="StartMenuShortcut"
                           Directory="AppMenuFolder"
-                          Name="SnipStax OCR"
+                          Name="SnipStax"
                           Description="Background Screenshot, Virtual Stack and OCR"
-                          Target="[INSTALLFOLDER]SnipStaxOCR.exe"
+                          Target="[INSTALLFOLDER]SnipStax.exe"
                           WorkingDirectory="INSTALLFOLDER"
                           Icon="AppIcon.ico" />
                 <Shortcut Id="DesktopShortcut"
                           Directory="DesktopFolder"
-                          Name="SnipStax OCR"
+                          Name="SnipStax"
                           Description="Background Screenshot, Virtual Stack and OCR"
-                          Target="[INSTALLFOLDER]SnipStaxOCR.exe"
+                          Target="[INSTALLFOLDER]SnipStax.exe"
                           WorkingDirectory="INSTALLFOLDER"
                           Icon="AppIcon.ico" />
                 <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
@@ -610,14 +691,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $baseName = "SnipStaxOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
+          $baseName = "SnipStax-$($env:FILE_TAG)-$($env:VAR_SLUG)-Win64"
 
           if ($env:VAR_BUNDLE -eq "onefile") {
-            $srcExe = "dist\SnipStaxOCR.exe"
+            $srcExe = "dist\SnipStax.exe"
             if (-not (Test-Path $srcExe)) { throw "Expected EXE missing: $srcExe" }
-            Copy-Item $srcExe "release_out\$baseName.exe"
+            Copy-Item $srcExe "release_out\$baseName-Portable.exe"
           } else {
-            $srcDir = "dist\SnipStaxOCR"
+            $srcDir = "dist\SnipStax"
             if (-not (Test-Path $srcDir)) { throw "Expected directory missing: $srcDir" }
 
             $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
@@ -625,7 +706,7 @@ jobs:
             if (-not (Test-Path $sevenZip)) { throw "7-Zip not found on runner." }
 
             # Max LZMA2 solid compression for ALL --onedir archives (vlm-cpu & vlm-cuda-cu128)
-            $archivePath = "release_out\$baseName.7z"
+            $archivePath = "release_out\$baseName-Portable.7z"
             & $sevenZip a -t7z -mx=9 -md=64m -ms=on -mmt=4 $archivePath "$srcDir\*"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -700,45 +781,45 @@ jobs:
 
           rows = {
               "core-remote": (
-                  f"SnipStaxOCR-{ftag}-core-remote-win64",
+                  f"SnipStax-{ftag}-Core-Remote-Win64-Portable.exe` / `-Installer.msi",
                   "**Remote Endpoints only** (Ollama, vLLM, LM Studio, OpenRouter, OpenAI, Custom)",
                   "Smallest portable `.exe` + Windows `.msi` installer",
               ),
               "rapidocr-cpu": (
-                  f"SnipStaxOCR-{ftag}-rapidocr-cpu-win64",
+                  f"SnipStax-{ftag}-RapidOCR-CPU-Win64-Portable.exe` / `-Installer.msi",
                   "**Offline RapidOCR (PP-OCR ONNX, CPU)** + Remote Endpoints",
                   "Portable `.exe` + Windows `.msi` installer (zero GPU needed)",
               ),
               "vlm-cpu": (
-                  f"SnipStaxOCR-{ftag}-vlm-cpu-win64",
+                  f"SnipStax-{ftag}-VLM-CPU-Win64-Portable.7z" + (f"` / `-Installer.msi" if f"SnipStax-{ftag}-VLM-CPU-Win64-Installer.msi" in built_files else ""),
                   "**All Local Open-Weight VLMs (PyTorch CPU)** + RapidOCR + Remote",
-                  "Ultra-compressed `.7z` archive" + (" + Windows `.msi` installer" if f"SnipStaxOCR-{ftag}-vlm-cpu-win64.msi" in built_files else ""),
+                  "Max-compressed `.7z` portable folder" + (" + Windows `.msi` installer" if f"SnipStax-{ftag}-VLM-CPU-Win64-Installer.msi" in built_files else ""),
               ),
               "vlm-cuda-cu128": (
-                  f"SnipStaxOCR-{ftag}-vlm-cuda-cu128-win64",
+                  f"SnipStax-{ftag}-VLM-CUDA-cu128-Win64-Portable.7z",
                   "**All Local Open-Weight VLMs (NVIDIA CUDA 12.8)** + RapidOCR + Remote",
-                  "Ultra-compressed `.7z` (extract with 7-Zip; open `.7z.001` if split)",
+                  "Max-compressed `.7z` portable folder (extract with 7-Zip; open `.7z.001` if split)",
               ),
           }
 
           lines = [
-              f"### SnipStax OCR — `{tag}` ({stage_lbl} | Build Mask `{mask}`)",
+              f"### SnipStax — `{tag}` ({stage_lbl} | Build Mask `{mask}`)",
               "",
           ]
           if has_builds:
               lines.extend([
-                  "| Asset Base | Included OCR Capabilities | Packages |",
+                  "| File(s) | Included OCR Capabilities | Notes |",
                   "|---|---|---|",
               ])
               for vid in ("core-remote", "rapidocr-cpu", "vlm-cpu", "vlm-cuda-cu128"):
                   if vid in selected:
-                      base, cap, note = rows[vid]
-                      lines.append(f"| `{base}` | {cap} | {note} |")
+                      files_col, cap, note = rows[vid]
+                      lines.append(f"| `{files_col}` | {cap} | {note} |")
               lines.extend([
                   "",
-                  "> **Windows `.msi` Installers:** Install to `Program Files\\SnipStax OCR`, add Start Menu & Desktop shortcuts, and support clean upgrades.",
+                  "> **Windows `.msi` Installers:** Install to `Program Files\\SnipStax`, add Start Menu & Desktop shortcuts, and support clean upgrades.",
                   "> **First-run local model weights:** Local Hugging Face VLM builds (`Granite-Docling-258M`, `GOT-OCR-2.0`, `GLM-OCR`, `LightOnOCR-2-1B`, `Qwen3-VL-2B`) download weights to `%USERPROFILE%\\.cache\\huggingface` on first use.",
-                  "> **Logs & Config:** `%LOCALAPPDATA%\\SnipStaxOCR\\app.log` and `%APPDATA%\\SnipStaxOCR\\settings.json`.",
+                  "> **Logs & Config:** `%LOCALAPPDATA%\\SnipStax\\app.log` and `%APPDATA%\\SnipStax\\settings.json`.",
               ])
           else:
               lines.append("Source-only / notes release (`build_mask = 0`, no binary builds selected).")
@@ -810,7 +891,21 @@ jobs:
           python-version: "3.12"
 
       - name: Build wheel & sdist
+        env:
+          FILE_TAG: ${{ needs.prepare.outputs.file_tag }}
         run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          init_txt = Path("src/snipstax/__init__.py").read_text(encoding="utf-8")
+          m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', init_txt)
+          pkg_ver = m.group(1) if m else ""
+          ftag = os.environ.get("FILE_TAG", "")
+          if pkg_ver and ftag and f"v{pkg_ver}" != ftag:
+              print(f"::warning::Package __version__ ('{pkg_ver}') does not match release file_tag ('{ftag}'). Update src/snipstax/__init__.py if publishing a new PyPI version.")
+          PY
           python -m pip install --upgrade pip build
           python -m build --outdir pypi-dist
 

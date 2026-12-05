@@ -5,7 +5,9 @@ on:
     branches: [main, master]
     paths:
       - "src/**"
-      - "build_exe.py"
+      - "tests/**"
+      - "pyproject.toml"
+      - "requirements*.txt"
       - ".github/workflows/**"
   pull_request:
     branches: [main, master]
@@ -29,10 +31,76 @@ jobs:
           python-version: "3.12"
       - name: Compile-check Python scripts
         run: |
-          python -m py_compile src/snipstax/main.py
-          if [ -f build_exe.py ]; then
-            python -m py_compile build_exe.py
-          fi
+          set -e
+          python -m compileall -q src/snipstax
+          python - <<'PY'
+          import ast
+          import importlib
+          import sys
+          from pathlib import Path
+
+          try:
+              import tkinter as _tk_check
+          except ModuleNotFoundError:
+              print("tkinter unavailable on this runner image - skipping from-import resolution")
+              sys.exit(0)
+
+          targets = sorted(str(p) for p in Path("src/snipstax").rglob("*.py"))
+          bad = []
+          for target in targets:
+              with open(target, "r", encoding="utf-8") as f:
+                  tree = ast.parse(f.read(), filename=target)
+
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.ImportFrom) and node.module == "tkinter" and (node.level or 0) == 0:
+                      for alias in node.names:
+                          try:
+                              importlib.import_module(f"tkinter.{alias.name}")
+                          except ModuleNotFoundError:
+                              if not hasattr(importlib.import_module("tkinter"), alias.name):
+                                  bad.append((target, alias.name, node.lineno))
+
+          if bad:
+              for target, name, lineno in bad:
+                  print(f"ERROR: cannot import name '{name}' from 'tkinter' at {target}:{lineno}")
+              sys.exit(1)
+          print(f"OK: all tkinter from-imports in {len(targets)} file(s) under src/snipstax resolve")
+          PY
+
+  test:
+    name: Unit Tests (Windows, no CUDA)
+    needs: lint-python
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies (core + pytest only — no torch/CUDA)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run unit tests (asserts no CUDA modules are imported)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          python -m pytest tests -v --junitxml=test-results.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-results
+          path: test-results.xml
+          if-no-files-found: warn
+          retention-days: 7
 
   build-preview:
     name: Preview EXE (${{ matrix.id }})
@@ -72,7 +140,8 @@ jobs:
 
           $cmd = @(
             "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--noconsole",
-            "--name", "SnipStaxOCR-${{ matrix.id }}",
+            "--name", "SnipStax-${{ matrix.id }}",
+            "--paths", "src",
             "--hidden-import", "pystray._win32",
             "--hidden-import", "pynput.keyboard._win32",
             "--hidden-import", "pynput.mouse._win32",
@@ -88,7 +157,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ci-preview-${{ matrix.id }}
-          path: dist/SnipStaxOCR-${{ matrix.id }}.exe
+          path: dist/SnipStax-${{ matrix.id }}.exe
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

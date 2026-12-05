@@ -74,3 +74,10 @@ where = ["src"]
 
 [tool.setuptools.dynamic]
 version = { attr = "snipstax.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "win32: Windows API tests",
+]
