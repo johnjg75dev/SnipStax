@@ -597,7 +597,7 @@ jobs:
             $wixObjs += @($prodObj, $harvObj)
           }
 
-          & $light -nologo -ext WixUIExtension -sice:ICE61 -sice:ICE60 -out $msiOut @wixObjs
+          & $light -nologo -spdb -ext WixUIExtension -sice:ICE61 -sice:ICE60 -out $msiOut @wixObjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Guard against GitHub Releases' 2 GiB per-file limit
@@ -667,6 +667,7 @@ jobs:
       - name: Generate SHA256SUMS.txt & release description
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           FTAG: ${{ needs.prepare.outputs.file_tag }}
           STAGE_LBL: ${{ needs.prepare.outputs.stage_label }}
@@ -745,30 +746,48 @@ jobs:
           Path("RELEASE_BODY.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
 
-      - name: Create GitHub Release (with binaries)
-        if: needs.prepare.outputs.has_builds == 'true'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          name: ${{ needs.prepare.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          body_path: RELEASE_BODY.md
-          generate_release_notes: true
-          prerelease: ${{ needs.prepare.outputs.is_prerelease }}
-          fail_on_unmatched_files: true
-          files: release-assets/*
+          if NOTES_BODY=$(gh api --method POST \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${{ github.repository }}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -q .body 2>/dev/null); then
+            if [ -n "$NOTES_BODY" ]; then
+              printf "\n%s\n" "$NOTES_BODY" >> RELEASE_BODY.md
+            fi
+          fi
 
-      - name: Create GitHub Release (mask 0 — no binaries)
-        if: needs.prepare.outputs.has_builds != 'true'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          name: ${{ needs.prepare.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          body_path: RELEASE_BODY.md
-          generate_release_notes: true
-          prerelease: ${{ needs.prepare.outputs.is_prerelease }}
-          fail_on_unmatched_files: false
+      - name: Create or Update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_PRE: ${{ needs.prepare.outputs.is_prerelease }}
+          HAS_BUILDS: ${{ needs.prepare.outputs.has_builds }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG exists; uploading assets..."
+            if [ "$HAS_BUILDS" = "true" ]; then
+              gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+            fi
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "$TAG" --notes-file RELEASE_BODY.md --prerelease="$IS_PRE" || \
+              echo "::warning::Assets uploaded, but release metadata update was skipped."
+          else
+            ARGS=( "$TAG" --repo "${{ github.repository }}" --title "$TAG" --notes-file RELEASE_BODY.md )
+            if [ "$IS_PRE" = "true" ]; then
+              ARGS+=( --prerelease )
+            fi
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              if ! gh api "/repos/${{ github.repository }}/git/ref/tags/$TAG" >/dev/null 2>&1; then
+                ARGS+=( --target "${{ github.sha }}" )
+              fi
+            fi
+            if [ "$HAS_BUILDS" = "true" ]; then
+              gh release create "${ARGS[@]}" release-assets/*
+            else
+              gh release create "${ARGS[@]}"
+            fi
+          fi
           
   pypi-publish:
     name: Publish to PyPI (Trusted Publishing)
