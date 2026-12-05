@@ -110,3 +110,6 @@ build_interactive.py
 RELEASE_BODY.md
 bin/
 .kilo/
+# Added by release_manager
+.release_backups/
+release_manager.py

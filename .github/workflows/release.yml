@@ -1,4 +1,5 @@
-name: Build All Variations & Release
+# BITWISE_BUILD_SELECTOR_V2
+name: Build All Variations, MSI & Release
 
 on:
   push:
@@ -8,17 +9,17 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag to create/publish (e.g., snipstack-v1.0.0 or v1.0.0)"
+        description: "Release tag (e.g., SnipStax-v1.1.2 or SnipStax-v1.1.2-b3)"
         required: true
-        default: "snipstack-v0.1.0"
+        default: "SnipStax-v1.1.2-b15"
+        type: string
+      build_mask:
+        description: "Optional bitwise override (0-15, leave blank to read from tag or default 15)"
+        required: false
+        default: ""
         type: string
       publish_release:
         description: "Create GitHub Release (uncheck to only build workflow artifacts)"
-        required: false
-        default: true
-        type: boolean
-      include_cuda:
-        description: "Include CUDA 12.8 VLM build (~4.5-7.5 GB unpacked)"
         required: false
         default: true
         type: boolean
@@ -33,17 +34,22 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       file_tag: ${{ steps.meta.outputs.file_tag }}
+      msi_version: ${{ steps.meta.outputs.msi_version }}
+      stage_label: ${{ steps.meta.outputs.stage_label }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       do_release: ${{ steps.meta.outputs.do_release }}
+      build_mask: ${{ steps.meta.outputs.build_mask }}
+      has_builds: ${{ steps.meta.outputs.has_builds }}
+      selected_ids: ${{ steps.meta.outputs.selected_ids }}
       matrix: ${{ steps.meta.outputs.matrix }}
     steps:
-      - name: Compute release metadata & variant matrix
+      - name: Parse version stage & bitwise build mask
         id: meta
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_MASK: ${{ inputs.build_mask }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
-          INPUT_CUDA: ${{ inputs.include_cuda }}
         run: |
           python3 - <<'PY'
           import json
@@ -52,67 +58,105 @@ jobs:
 
           event_name = os.environ["GITHUB_EVENT_NAME"]
           if event_name == "push":
-              tag = os.environ["GITHUB_REF_NAME"]
+              tag = os.environ["GITHUB_REF_NAME"].strip()
               do_release = True
-              include_cuda = True
+              override_mask = ""
           else:
               tag = os.environ["INPUT_TAG"].strip()
               do_release = os.environ["INPUT_PUBLISH"].lower() == "true"
-              include_cuda = os.environ["INPUT_CUDA"].lower() == "true"
+              override_mask = os.environ["INPUT_MASK"].strip()
 
-          file_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", tag).lstrip("-") or "release"
-          low = tag.lower()
-          is_prerelease = any(tok in low for tok in ("-alpha", "-beta", "-rc", "-dev", "-pre"))
-
-          variants = [
+          all_variants = [
               {
+                  "bit": 1,
                   "id": "core-remote",
                   "label": "Core + Remote OCR",
                   "bundle": "onefile",
                   "rapidocr": False,
                   "pytorch": "none",
                   "docling_core": False,
+                  "build_msi": True,
               },
               {
+                  "bit": 2,
                   "id": "rapidocr-cpu",
-                  "label": "Core + RapidOCR (CPU ONNX)",
+                  "label": "Core + RapidOCR CPU",
                   "bundle": "onefile",
                   "rapidocr": True,
                   "pytorch": "none",
                   "docling_core": False,
+                  "build_msi": True,
               },
               {
+                  "bit": 4,
                   "id": "vlm-cpu",
-                  "label": "Core + Local VLMs (PyTorch CPU)",
+                  "label": "Core + Local VLMs CPU",
                   "bundle": "onedir",
                   "rapidocr": True,
                   "pytorch": "cpu",
                   "docling_core": True,
+                  "build_msi": True,
+              },
+              {
+                  "bit": 8,
+                  "id": "vlm-cuda-cu128",
+                  "label": "Core + Local VLMs CUDA 12.8",
+                  "bundle": "onedir",
+                  "rapidocr": True,
+                  "pytorch": "cuda",
+                  "docling_core": True,
+                  "build_msi": False,
               },
           ]
-          if include_cuda:
-              variants.append(
-                  {
-                      "id": "vlm-cuda-cu128",
-                      "label": "Core + Local VLMs (NVIDIA CUDA 12.8)",
-                      "bundle": "onedir",
-                      "rapidocr": True,
-                      "pytorch": "cuda",
-                      "docling_core": True,
-                  }
-              )
+          all_mask = sum(v["bit"] for v in all_variants)  # 15
+
+          m = re.match(
+              r"^(?:(?P<prefix>.+?)-)?v(?P<maj>\d+)\.(?P<min>\d+)\.(?P<stage>\d+)(?:-(?:b)?(?P<mask>\d+))?(?:-(?P<extra>[A-Za-z].*))?$",
+              tag,
+          )
+          if m:
+              maj = int(m.group("maj"))
+              min_num = int(m.group("min"))
+              stage_num = int(m.group("stage"))
+              tag_mask = int(m.group("mask")) if m.group("mask") is not None else all_mask
+              base_tag = f"{m.group('prefix') + '-' if m.group('prefix') else ''}v{maj}.{min_num}.{stage_num}"
+              # MSI ProductVersion requires numeric Major(<=255).Minor(<=255).Build(<=65535)
+              msi_version = f"{min(255, maj)}.{min(255, min_num)}.{min(65535, stage_num)}"
+          else:
+              stage_num = 2
+              tag_mask = all_mask
+              base_tag = tag
+              msi_version = "1.0.0"
+
+          mask = int(override_mask) if override_mask.isdigit() else tag_mask
+          file_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", base_tag).lstrip("-") or "release"
+
+          low = tag.lower()
+          stage_map = {0: "Alpha", 1: "Beta", 2: "Release"}
+          stage_label = stage_map.get(stage_num, f"Stage-{stage_num}")
+          is_prerelease = (stage_num in (0, 1)) or any(tok in low for tok in ("-alpha", "-beta", "-rc", "-dev", "-pre"))
+
+          variants = [v for v in all_variants if (mask & v["bit"]) != 0]
+          has_builds = len(variants) > 0
+          selected_ids = ",".join(v["id"] for v in variants)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"tag={tag}\n")
               out.write(f"file_tag={file_tag}\n")
+              out.write(f"msi_version={msi_version}\n")
+              out.write(f"stage_label={stage_label}\n")
               out.write(f"is_prerelease={'true' if is_prerelease else 'false'}\n")
               out.write(f"do_release={'true' if do_release else 'false'}\n")
+              out.write(f"build_mask={mask}\n")
+              out.write(f"has_builds={'true' if has_builds else 'false'}\n")
+              out.write(f"selected_ids={selected_ids}\n")
               out.write(f"matrix={json.dumps({'include': variants})}\n")
           PY
 
   build:
     name: Build (${{ matrix.id }})
     needs: prepare
+    if: needs.prepare.outputs.has_builds == 'true'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -121,11 +165,14 @@ jobs:
       PIP_NO_CACHE_DIR: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       FILE_TAG: ${{ needs.prepare.outputs.file_tag }}
+      MSI_VERSION: ${{ needs.prepare.outputs.msi_version }}
       VAR_ID: ${{ matrix.id }}
+      VAR_LABEL: ${{ matrix.label }}
       VAR_BUNDLE: ${{ matrix.bundle }}
       VAR_RAPIDOCR: ${{ matrix.rapidocr }}
       VAR_PYTORCH: ${{ matrix.pytorch }}
       VAR_DOCLING: ${{ matrix.docling_core }}
+      VAR_BUILD_MSI: ${{ matrix.build_msi }}
 
     steps:
       - name: Checkout repository
@@ -157,7 +204,7 @@ jobs:
           python -m py_compile src/main.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Create clean build venv & install dependencies
+      - name: Create clean build venv, install deps & strip debug/dev bloat
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -189,6 +236,30 @@ jobs:
 
           & $py -m pip install @pkgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Strip non-runtime debug symbols, static libs, C++ headers, CMake files & unused tool submodules
+          # BEFORE PyInstaller runs so both --onefile EXEs and --onedir folders stay lean.
+          $sitePkgs = ".\.ci_venv\Lib\site-packages"
+          Get-ChildItem -Path $sitePkgs -Recurse -Include "*.pdb", "*.lib", "*.a", "*.exp", "*.ilk" -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+
+          $bloatDirs = @(
+            "torch\include",
+            "torch\share",
+            "torch\test",
+            "numpy\_core\include",
+            "numpy\f2py",
+            "onnxruntime\datasets",
+            "onnxruntime\tools",
+            "onnxruntime\quantization",
+            "onnxruntime\transformers"
+          )
+          foreach ($rel in $bloatDirs) {
+            $target = Join-Path $sitePkgs $rel
+            if (Test-Path $target) {
+              Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
+            }
+          }
 
       - name: Generate icon & compile with PyInstaller
         shell: pwsh
@@ -247,7 +318,16 @@ jobs:
           }
 
           if ($env:VAR_RAPIDOCR -eq "true") {
-            $argsList += @("--collect-all", "rapidocr", "--collect-all", "onnxruntime")
+            $argsList += @(
+              "--collect-all", "rapidocr",
+              "--collect-binaries", "onnxruntime",
+              "--collect-data", "onnxruntime",
+              "--hidden-import", "onnxruntime",
+              "--exclude-module", "onnxruntime.tools",
+              "--exclude-module", "onnxruntime.datasets",
+              "--exclude-module", "onnxruntime.quantization",
+              "--exclude-module", "onnxruntime.transformers"
+            )
           } else {
             foreach ($m in @("rapidocr", "rapidocr_onnxruntime", "onnxruntime")) {
               $argsList += @("--exclude-module", $m)
@@ -275,7 +355,11 @@ jobs:
             $argsList += @("--exclude-module", "docling_core")
           }
 
-          foreach ($m in @("matplotlib", "scipy", "pandas", "pytest", "IPython", "notebook", "jupyter")) {
+          foreach ($m in @(
+            "matplotlib", "scipy", "pandas", "pytest", "IPython", "notebook", "jupyter",
+            "tkinter.test", "idlelib", "turtledemo", "turtle", "ensurepip", "venv", "pip",
+            "onnx", "tensorrt", "paddle", "paddlepaddle", "openvino"
+          )) {
             $argsList += @("--exclude-module", $m)
           }
 
@@ -284,12 +368,248 @@ jobs:
           & $py @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Reclaim runner disk space & package release asset
+          # Reclaim venv & work directory right away and strip any residual debug files in dist\
+          Remove-Item -Recurse -Force ".ci_venv", "build\work" -ErrorAction SilentlyContinue
+          Get-ChildItem -Path $distDir -Recurse -Include "*.pdb", "*.lib", "*.a", "*.exp", "*.ilk" -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+          foreach ($sub in @("SnipStackOCR\_internal\torch\include", "SnipStackOCR\_internal\torch\share", "SnipStackOCR\_internal\torch\test")) {
+            $p = Join-Path $distDir $sub
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+          }
+
+      - name: Build Windows MSI installer (WiX Toolset v3.14)
+        if: matrix.build_msi == true
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Remove-Item -Recurse -Force ".ci_venv", "build\work" -ErrorAction SilentlyContinue
+          $root = (Get-Location).Path
+          $wixBase = if ($env:WIX) { $env:WIX.TrimEnd("\") } else { "C:\Program Files (x86)\WiX Toolset v3.14" }
+          $wixBin = Join-Path $wixBase "bin"
+          if (-not (Test-Path (Join-Path $wixBin "candle.exe"))) {
+            $wixBin = "C:\Program Files (x86)\WiX Toolset v3.14\bin"
+          }
+          $candle = Join-Path $wixBin "candle.exe"
+          $light = Join-Path $wixBin "light.exe"
+          $heat = Join-Path $wixBin "heat.exe"
+          if (-not (Test-Path $candle) -or -not (Test-Path $light)) {
+            throw "WiX Toolset binaries not found at $wixBin"
+          }
 
+          $msiWork = Join-Path $root "build\msi"
+          $wixObjDir = Join-Path $msiWork "obj"
+          New-Item -ItemType Directory -Force -Path $wixObjDir | Out-Null
+
+          $iconFile = Join-Path $root "build\app.ico"
+          $baseName = "SnipStackOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
+          $msiOut = Join-Path $root "release_out\$baseName.msi"
+          $repoUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)"
+
+          # Generate License.rtf from LICENSE (or fallback) for WiX UI
+          $licRaw = if (Test-Path "LICENSE") { Get-Content "LICENSE" -Raw -Encoding UTF8 } else { "MIT License - SnipStack OCR" }
+          $licEsc = $licRaw.Replace("\", "\\").Replace("{", "\{").Replace("}", "\}")
+          $licEsc = ($licEsc -split "`r?`n") -join "\par`r`n"
+          $licRtf = Join-Path $msiWork "License.rtf"
+          Set-Content -Path $licRtf -Encoding ASCII -Value "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\fs18 $licEsc\par}"
+
+          $productWxs = Join-Path $msiWork "Product.wxs"
+          $wixObjs = @()
+
+          if ($env:VAR_BUNDLE -eq "onefile") {
+            $exePath = Join-Path $root "dist\SnipStackOCR.exe"
+            if (-not (Test-Path $exePath)) { throw "Expected EXE missing: $exePath" }
+
+            $wxsContent = @'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="*"
+                     Name="SnipStack OCR ($(var.VariantLabel))"
+                     Language="1033"
+                     Version="$(var.AppVersion)"
+                     Manufacturer="SnipStack OCR"
+                     UpgradeCode="8A7E2D4C-4B61-4F92-A3E1-9D5C621B40F8">
+              <Package InstallerVersion="500"
+                       Compressed="yes"
+                       InstallScope="perMachine"
+                       Platform="x64"
+                       Description="SnipStack OCR Windows Installer ($(var.VariantLabel))" />
+              <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                            AllowSameVersionUpgrades="yes" />
+              <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+              <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+              <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+              <Property Id="ARPHELPLINK" Value="$(var.RepoUrl)" />
+              <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+              <UIRef Id="WixUI_InstallDir" />
+              <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFiles64Folder">
+                  <Directory Id="INSTALLFOLDER" Name="SnipStack OCR" />
+                </Directory>
+                <Directory Id="ProgramMenuFolder">
+                  <Directory Id="AppMenuFolder" Name="SnipStack OCR" />
+                </Directory>
+                <Directory Id="DesktopFolder" Name="Desktop" />
+              </Directory>
+
+              <Feature Id="ProductFeature" Title="SnipStack OCR" Level="1">
+                <ComponentGroupRef Id="AppFiles" />
+                <ComponentRef Id="AppShortcuts" />
+              </Feature>
+            </Product>
+
+            <Fragment>
+              <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+                <Component Id="MainExecutable" Guid="*">
+                  <File Id="SnipStackOCRExe" Source="$(var.ExePath)" KeyPath="yes" />
+                </Component>
+              </ComponentGroup>
+
+              <Component Id="AppShortcuts" Directory="INSTALLFOLDER" Guid="*">
+                <RegistryValue Root="HKLM"
+                               Key="Software\SnipStackOCR"
+                               Name="Installed"
+                               Type="integer"
+                               Value="1"
+                               KeyPath="yes" />
+                <Shortcut Id="StartMenuShortcut"
+                          Directory="AppMenuFolder"
+                          Name="SnipStack OCR"
+                          Description="Background Screenshot, Virtual Stack and OCR"
+                          Target="[INSTALLFOLDER]SnipStackOCR.exe"
+                          WorkingDirectory="INSTALLFOLDER"
+                          Icon="AppIcon.ico" />
+                <Shortcut Id="DesktopShortcut"
+                          Directory="DesktopFolder"
+                          Name="SnipStack OCR"
+                          Description="Background Screenshot, Virtual Stack and OCR"
+                          Target="[INSTALLFOLDER]SnipStackOCR.exe"
+                          WorkingDirectory="INSTALLFOLDER"
+                          Icon="AppIcon.ico" />
+                <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
+              </Component>
+            </Fragment>
+          </Wix>
+          '@
+            Set-Content -Path $productWxs -Encoding UTF8 -Value $wxsContent
+
+            $prodObj = Join-Path $wixObjDir "Product.wixobj"
+            & $candle -nologo -arch x64 `
+              "-dAppVersion=$($env:MSI_VERSION)" `
+              "-dVariantLabel=$($env:VAR_LABEL)" `
+              "-dIconPath=$iconFile" `
+              "-dLicenseRtf=$licRtf" `
+              "-dRepoUrl=$repoUrl" `
+              "-dExePath=$exePath" `
+              -out $prodObj $productWxs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $wixObjs += $prodObj
+          } else {
+            $srcDir = Join-Path $root "dist\SnipStackOCR"
+            if (-not (Test-Path $srcDir)) { throw "Expected directory missing: $srcDir" }
+
+            $harvestWxs = Join-Path $msiWork "Harvest.wxs"
+            & $heat dir $srcDir -nologo -ag -cg AppFiles -dr INSTALLFOLDER -ke -sfrag -sreg -srd -suid -var var.SourceDir -out $harvestWxs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $wxsContent = @'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="*"
+                     Name="SnipStack OCR ($(var.VariantLabel))"
+                     Language="1033"
+                     Version="$(var.AppVersion)"
+                     Manufacturer="SnipStack OCR"
+                     UpgradeCode="8A7E2D4C-4B61-4F92-A3E1-9D5C621B40F8">
+              <Package InstallerVersion="500"
+                       Compressed="yes"
+                       InstallScope="perMachine"
+                       Platform="x64"
+                       Description="SnipStack OCR Windows Installer ($(var.VariantLabel))" />
+              <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                            AllowSameVersionUpgrades="yes" />
+              <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+              <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+              <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+              <Property Id="ARPHELPLINK" Value="$(var.RepoUrl)" />
+              <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+              <UIRef Id="WixUI_InstallDir" />
+              <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFiles64Folder">
+                  <Directory Id="INSTALLFOLDER" Name="SnipStack OCR" />
+                </Directory>
+                <Directory Id="ProgramMenuFolder">
+                  <Directory Id="AppMenuFolder" Name="SnipStack OCR" />
+                </Directory>
+                <Directory Id="DesktopFolder" Name="Desktop" />
+              </Directory>
+
+              <Feature Id="ProductFeature" Title="SnipStack OCR" Level="1">
+                <ComponentGroupRef Id="AppFiles" />
+                <ComponentRef Id="AppShortcuts" />
+              </Feature>
+            </Product>
+
+            <Fragment>
+              <Component Id="AppShortcuts" Directory="INSTALLFOLDER" Guid="*">
+                <RegistryValue Root="HKLM"
+                               Key="Software\SnipStackOCR"
+                               Name="Installed"
+                               Type="integer"
+                               Value="1"
+                               KeyPath="yes" />
+                <Shortcut Id="StartMenuShortcut"
+                          Directory="AppMenuFolder"
+                          Name="SnipStack OCR"
+                          Description="Background Screenshot, Virtual Stack and OCR"
+                          Target="[INSTALLFOLDER]SnipStackOCR.exe"
+                          WorkingDirectory="INSTALLFOLDER"
+                          Icon="AppIcon.ico" />
+                <Shortcut Id="DesktopShortcut"
+                          Directory="DesktopFolder"
+                          Name="SnipStack OCR"
+                          Description="Background Screenshot, Virtual Stack and OCR"
+                          Target="[INSTALLFOLDER]SnipStackOCR.exe"
+                          WorkingDirectory="INSTALLFOLDER"
+                          Icon="AppIcon.ico" />
+                <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
+              </Component>
+            </Fragment>
+          </Wix>
+          '@
+            Set-Content -Path $productWxs -Encoding UTF8 -Value $wxsContent
+
+            $prodObj = Join-Path $wixObjDir "Product.wixobj"
+            $harvObj = Join-Path $wixObjDir "Harvest.wixobj"
+            & $candle -nologo -arch x64 `
+              "-dAppVersion=$($env:MSI_VERSION)" `
+              "-dVariantLabel=$($env:VAR_LABEL)" `
+              "-dIconPath=$iconFile" `
+              "-dLicenseRtf=$licRtf" `
+              "-dRepoUrl=$repoUrl" `
+              -out $prodObj $productWxs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            & $candle -nologo -arch x64 "-dSourceDir=$srcDir" -out $harvObj $harvestWxs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $wixObjs += @($prodObj, $harvObj)
+          }
+
+          & $light -nologo -ext WixUIExtension -sice:ICE61 -sice:ICE60 -out $msiOut @wixObjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Guard against GitHub Releases' 2 GiB per-file limit
+          if ((Get-Item $msiOut).Length -gt 2020MB) {
+            Write-Warning "MSI exceeds 2020 MiB GitHub Release limit; removing MSI and keeping .7z archive."
+            Remove-Item $msiOut -Force
+          }
+
+      - name: Package portable EXE / max-compression 7z archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
           $baseName = "SnipStackOCR-$($env:FILE_TAG)-$($env:VAR_ID)-win64"
 
           if ($env:VAR_BUNDLE -eq "onefile") {
@@ -304,36 +624,22 @@ jobs:
             if (-not $sevenZip) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
             if (-not (Test-Path $sevenZip)) { throw "7-Zip not found on runner." }
 
-            if ($env:VAR_PYTORCH -eq "cuda") {
-              $archivePath = "release_out\$baseName.7z"
-              & $sevenZip a -t7z -mx=3 -mmt=on $archivePath "$srcDir\*"
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # Max LZMA2 solid compression for ALL --onedir archives (vlm-cpu & vlm-cuda-cu128)
+            $archivePath = "release_out\$baseName.7z"
+            & $sevenZip a -t7z -mx=9 -md=64m -ms=on -mmt=4 $archivePath "$srcDir\*"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-              $limitBytes = 1900MB
-              $actualBytes = (Get-Item $archivePath).Length
-              if ($actualBytes -gt $limitBytes) {
-                Write-Host "Archive exceeds 1.9 GB; splitting into 1800 MB volumes..."
-                Remove-Item $archivePath -Force
-                & $sevenZip a -t7z -mx=3 -mmt=on -v1800m $archivePath "$srcDir\*"
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              }
-            } else {
-              $zipPath = "release_out\$baseName.zip"
-              & $sevenZip a -tzip -mx=5 -mmt=on $zipPath "$srcDir\*"
+            if ((Get-Item $archivePath).Length -gt 2020MB) {
+              Write-Host "Archive exceeds 2020 MiB (GitHub 2 GiB cap); splitting into 1950 MiB volumes..."
+              Remove-Item $archivePath -Force
+              & $sevenZip a -t7z -mx=9 -md=64m -ms=on -mmt=4 -v1950m $archivePath "$srcDir\*"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-              if ((Get-Item $zipPath).Length -gt 1900MB) {
-                Remove-Item $zipPath -Force
-                $archivePath = "release_out\$baseName.7z"
-                & $sevenZip a -t7z -mx=3 -mmt=on -v1800m $archivePath "$srcDir\*"
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              }
             }
           }
 
           Get-ChildItem "release_out" | Format-Table Name, @{Label="SizeMB";Expression={[math]::Round($_.Length / 1MB, 2)}}
 
-      - name: Upload built asset artifact
+      - name: Upload built asset artifacts
         uses: actions/upload-artifact@v7
         with:
           name: release-asset-${{ matrix.id }}
@@ -345,12 +651,13 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [prepare, build]
-    if: needs.prepare.outputs.do_release == 'true'
+    if: always() && needs.prepare.outputs.do_release == 'true' && !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download all variant artifacts
+      - name: Download selected variant artifacts
+        if: needs.prepare.outputs.has_builds == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: release-asset-*
@@ -362,40 +669,84 @@ jobs:
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           FTAG: ${{ needs.prepare.outputs.file_tag }}
+          STAGE_LBL: ${{ needs.prepare.outputs.stage_label }}
+          BUILD_MASK: ${{ needs.prepare.outputs.build_mask }}
+          HAS_BUILDS: ${{ needs.prepare.outputs.has_builds }}
+          SELECTED_IDS: ${{ needs.prepare.outputs.selected_ids }}
         run: |
           set -euo pipefail
-          cd release-assets
-          sha256sum * > SHA256SUMS.txt
-          ls -lh
-          cd ..
+          if [ "$HAS_BUILDS" = "true" ]; then
+            cd release-assets
+            sha256sum * > SHA256SUMS.txt
+            ls -lh
+            cd ..
+          fi
 
           python3 - <<'PY'
           import os
-          import textwrap
           from pathlib import Path
 
           tag = os.environ["TAG"]
           ftag = os.environ["FTAG"]
+          stage_lbl = os.environ["STAGE_LBL"]
+          mask = os.environ["BUILD_MASK"]
+          has_builds = os.environ["HAS_BUILDS"] == "true"
+          selected = set(s for s in os.environ["SELECTED_IDS"].split(",") if s)
 
-          body = textwrap.dedent(f"""\
-              ### SnipStack OCR — `{tag}` (Windows x64 Builds)
+          built_files = set()
+          if has_builds and Path("release-assets").exists():
+              built_files = {p.name for p in Path("release-assets").iterdir() if p.is_file()}
 
-              Choose the variation that fits your workflow:
+          rows = {
+              "core-remote": (
+                  f"SnipStackOCR-{ftag}-core-remote-win64",
+                  "**Remote Endpoints only** (Ollama, vLLM, LM Studio, OpenRouter, OpenAI, Custom)",
+                  "Smallest portable `.exe` + Windows `.msi` installer",
+              ),
+              "rapidocr-cpu": (
+                  f"SnipStackOCR-{ftag}-rapidocr-cpu-win64",
+                  "**Offline RapidOCR (PP-OCR ONNX, CPU)** + Remote Endpoints",
+                  "Portable `.exe` + Windows `.msi` installer (zero GPU needed)",
+              ),
+              "vlm-cpu": (
+                  f"SnipStackOCR-{ftag}-vlm-cpu-win64",
+                  "**All Local Open-Weight VLMs (PyTorch CPU)** + RapidOCR + Remote",
+                  "Ultra-compressed `.7z` archive" + (" + Windows `.msi` installer" if f"SnipStackOCR-{ftag}-vlm-cpu-win64.msi" in built_files else ""),
+              ),
+              "vlm-cuda-cu128": (
+                  f"SnipStackOCR-{ftag}-vlm-cuda-cu128-win64",
+                  "**All Local Open-Weight VLMs (NVIDIA CUDA 12.8)** + RapidOCR + Remote",
+                  "Ultra-compressed `.7z` (extract with 7-Zip; open `.7z.001` if split)",
+              ),
+          }
 
-              | File | Included OCR Capabilities | Notes |
-              |---|---|---|
-              | `SnipStackOCR-{ftag}-core-remote-win64.exe` | **Remote Endpoints only** (Ollama, vLLM, LM Studio, OpenRouter, OpenAI, Custom) | Smallest single-file EXE (~30 MB), fastest launch |
-              | `SnipStackOCR-{ftag}-rapidocr-cpu-win64.exe` | **Offline RapidOCR (PP-OCR ONNX, CPU)** + Remote Endpoints | Best single-file EXE for offline CPU OCR (zero GPU needed) |
-              | `SnipStackOCR-{ftag}-vlm-cpu-win64.zip` | **All Local Open-Weight VLMs (PyTorch CPU)** + RapidOCR + Remote | Extract folder and run `SnipStackOCR.exe` |
-              | `SnipStackOCR-{ftag}-vlm-cuda-cu128-win64.7z*` | **All Local Open-Weight VLMs (NVIDIA CUDA 12.8)** + RapidOCR + Remote | Extract with 7-Zip (if split into `.7z.001/.002`, open `.7z.001`) |
+          lines = [
+              f"### SnipStack OCR — `{tag}` ({stage_lbl} | Build Mask `{mask}`)",
+              "",
+          ]
+          if has_builds:
+              lines.extend([
+                  "| Asset Base | Included OCR Capabilities | Packages |",
+                  "|---|---|---|",
+              ])
+              for vid in ("core-remote", "rapidocr-cpu", "vlm-cpu", "vlm-cuda-cu128"):
+                  if vid in selected:
+                      base, cap, note = rows[vid]
+                      lines.append(f"| `{base}` | {cap} | {note} |")
+              lines.extend([
+                  "",
+                  "> **Windows `.msi` Installers:** Install to `Program Files\\SnipStack OCR`, add Start Menu & Desktop shortcuts, and support clean upgrades.",
+                  "> **First-run local model weights:** Local Hugging Face VLM builds (`Granite-Docling-258M`, `GOT-OCR-2.0`, `GLM-OCR`, `LightOnOCR-2-1B`, `Qwen3-VL-2B`) download weights to `%USERPROFILE%\\.cache\\huggingface` on first use.",
+                  "> **Logs & Config:** `%LOCALAPPDATA%\\SnipStackOCR\\app.log` and `%APPDATA%\\SnipStackOCR\\settings.json`.",
+              ])
+          else:
+              lines.append("Source-only / notes release (`build_mask = 0`, no binary builds selected).")
 
-              > **First-run local model weights:** Local Hugging Face VLM builds (`Granite-Docling-258M`, `GOT-OCR-2.0`, `GLM-OCR`, `LightOnOCR-2-1B`, `Qwen3-VL-2B`) download weights to `%USERPROFILE%\\.cache\\huggingface` on first use.
-              > **Logs & Config:** `%LOCALAPPDATA%\\SnipStackOCR\\app.log` and `%APPDATA%\\SnipStackOCR\\settings.json`.
-          """)
-          Path("RELEASE_BODY.md").write_text(body, encoding="utf-8")
+          Path("RELEASE_BODY.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
 
-      - name: Create GitHub Release
+      - name: Create GitHub Release (with binaries)
+        if: needs.prepare.outputs.has_builds == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
@@ -406,3 +757,15 @@ jobs:
           prerelease: ${{ needs.prepare.outputs.is_prerelease }}
           fail_on_unmatched_files: true
           files: release-assets/*
+
+      - name: Create GitHub Release (mask 0 — no binaries)
+        if: needs.prepare.outputs.has_builds != 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body_path: RELEASE_BODY.md
+          generate_release_notes: true
+          prerelease: ${{ needs.prepare.outputs.is_prerelease }}
+          fail_on_unmatched_files: false
