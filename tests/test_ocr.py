@@ -208,12 +208,12 @@ def test_run_remote_openai_payload(monkeypatch, tmp_path, normal_image):
         captured["timeout"] = timeout
         return _FakeHTTPResponse(json.dumps({"choices": [{"message": {"content": "recognized"}}]}))
 
-    monkeypatch.setattr(ocr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ocr, "_open_remote", fake_urlopen)
     engine = _make_engine(tmp_path)
     text, label = engine._run_remote(
         normal_image,
         {
-            "remote_url": "http://vllm.local:8000/v1/chat/completions",
+            "remote_url": "https://vllm.local:8000/v1/chat/completions",
             "remote_preset": "openai_compat",
             "remote_model": "glm-ocr",
             "remote_api_key": "secret-key",
@@ -224,7 +224,7 @@ def test_run_remote_openai_payload(monkeypatch, tmp_path, normal_image):
     )
     assert text == "recognized"
     assert label == "Remote (glm-ocr)"
-    assert captured["req"].full_url == "http://vllm.local:8000/v1/chat/completions"
+    assert captured["req"].full_url == "https://vllm.local:8000/v1/chat/completions"
     assert captured["req"].get_header("Authorization") == "Bearer secret-key"
     payload = json.loads(captured["req"].data.decode("utf-8"))
     assert payload["model"] == "glm-ocr"
@@ -246,9 +246,9 @@ def test_run_remote_openai_without_key(monkeypatch, tmp_path, normal_image):
         captured["req"] = req
         return _FakeHTTPResponse(json.dumps({"choices": [{"message": {"content": "x"}}]}))
 
-    monkeypatch.setattr(ocr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ocr, "_open_remote", fake_urlopen)
     engine = _make_engine(tmp_path)
-    engine._run_remote(normal_image, {"remote_url": "http://x/v1", "remote_preset": "openai_compat"})
+    engine._run_remote(normal_image, {"remote_url": "https://x/v1", "remote_preset": "openai_compat"})
     assert captured["req"].get_header("Authorization") is None
 
 
@@ -261,7 +261,7 @@ def test_run_remote_ollama_payload(monkeypatch, tmp_path, normal_image):
         captured["req"] = req
         return _FakeHTTPResponse(json.dumps({"message": {"content": "ollama text"}}))
 
-    monkeypatch.setattr(ocr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ocr, "_open_remote", fake_urlopen)
     engine = _make_engine(tmp_path)
     text, _ = engine._run_remote(
         normal_image,
@@ -283,11 +283,11 @@ def test_run_remote_custom_json_payload(monkeypatch, tmp_path, normal_image):
         captured["req"] = req
         return _FakeHTTPResponse("plain text response")
 
-    monkeypatch.setattr(ocr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ocr, "_open_remote", fake_urlopen)
     engine = _make_engine(tmp_path)
     text, _ = engine._run_remote(
         normal_image,
-        {"remote_url": "http://x/api", "remote_preset": "custom_json", "remote_model": "m", "prompt": "p"},
+        {"remote_url": "https://x/api", "remote_preset": "custom_json", "remote_model": "m", "prompt": "p"},
     )
     assert text == "plain text response"
     payload = json.loads(captured["req"].data.decode("utf-8"))
@@ -307,10 +307,10 @@ def test_run_remote_http_error_mapped(monkeypatch, tmp_path, normal_image):
     def fake_urlopen(req, timeout=None):
         raise urllib.error.HTTPError("http://x", 500, "boom", None, io.BytesIO(b"upstream detail"))
 
-    monkeypatch.setattr(ocr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ocr, "_open_remote", fake_urlopen)
     engine = _make_engine(tmp_path)
     with pytest.raises(RuntimeError, match="500"):
-        engine._run_remote(normal_image, {"remote_url": "http://x/v1", "remote_preset": "openai_compat"})
+        engine._run_remote(normal_image, {"remote_url": "https://x/v1", "remote_preset": "openai_compat"})
 
 
 def test_run_remote_url_error_mapped(monkeypatch, tmp_path, normal_image):
@@ -319,10 +319,10 @@ def test_run_remote_url_error_mapped(monkeypatch, tmp_path, normal_image):
     def fake_urlopen(req, timeout=None):
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(ocr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ocr, "_open_remote", fake_urlopen)
     engine = _make_engine(tmp_path)
     with pytest.raises(RuntimeError, match="connection failed"):
-        engine._run_remote(normal_image, {"remote_url": "http://x/v1", "remote_preset": "openai_compat"})
+        engine._run_remote(normal_image, {"remote_url": "https://x/v1", "remote_preset": "openai_compat"})
 
 
 def test_run_remote_timeout_floor(monkeypatch, tmp_path, normal_image):
@@ -334,9 +334,9 @@ def test_run_remote_timeout_floor(monkeypatch, tmp_path, normal_image):
         captured["timeout"] = timeout
         return _FakeHTTPResponse("{}")
 
-    monkeypatch.setattr(ocr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ocr, "_open_remote", fake_urlopen)
     engine = _make_engine(tmp_path)
-    engine._run_remote(normal_image, {"remote_url": "http://x/v1", "remote_preset": "openai_compat", "remote_timeout_s": 1})
+    engine._run_remote(normal_image, {"remote_url": "https://x/v1", "remote_preset": "openai_compat", "remote_timeout_s": 1})
     assert captured["timeout"] == 5
 
 
@@ -349,9 +349,9 @@ def test_run_remote_token_floor(monkeypatch, tmp_path, normal_image):
         captured["payload"] = json.loads(req.data.decode("utf-8"))
         return _FakeHTTPResponse("{}")
 
-    monkeypatch.setattr(ocr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ocr, "_open_remote", fake_urlopen)
     engine = _make_engine(tmp_path)
-    engine._run_remote(normal_image, {"remote_url": "http://x/v1", "remote_preset": "openai_compat", "max_new_tokens": 1})
+    engine._run_remote(normal_image, {"remote_url": "https://x/v1", "remote_preset": "openai_compat", "max_new_tokens": 1})
     assert captured["payload"]["max_tokens"] == 64
 
 
@@ -382,3 +382,41 @@ def test_engine_lifecycle(tmp_path):
     assert engine.loaded_label() == "None"
     engine.unload()
     assert engine.is_model_loaded() is False
+
+def test_remote_blocks_insecure_non_loopback(tmp_path, normal_image):
+    engine = _make_engine(tmp_path)
+    with pytest.raises(ValueError, match="Insecure"):
+        engine._run_remote(normal_image, {"remote_url": "http://example.com/ocr"})
+
+
+def test_model_does_not_enable_remote_code_without_consent(tmp_path, monkeypatch):
+    import sys
+    import types
+    engine = _make_engine(tmp_path)
+    calls = []
+    class Model:
+        @staticmethod
+        def from_pretrained(repo, **kwargs):
+            calls.append(kwargs)
+            raise ValueError("requires trust_remote_code")
+    class Processor:
+        @staticmethod
+        def from_pretrained(*args, **kwargs): return object()
+    torch = types.ModuleType("torch")
+    torch.float32 = "float32"
+    torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    transformers = types.ModuleType("transformers")
+    transformers.__version__ = "5.0.0"
+    transformers.AutoProcessor = Processor
+    transformers.AutoModelForImageTextToText = Model
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    with pytest.raises(RuntimeError, match="requires remote code"):
+        engine._load_transformers_bundle("example/model", "transformers_vlm_chat", {"device": "cpu", "trust_remote_code": False})
+    assert len(calls) == 1
+    assert not calls[0].get("trust_remote_code")
+
+
+def test_remote_redirects_are_not_followed():
+    from snipstax.ocr import _NoRedirect
+    assert _NoRedirect().redirect_request(None, None, 302, "", {}, "http://example.com") is None

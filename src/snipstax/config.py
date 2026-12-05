@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import shutil
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from snipstax.logutil import log
 from snipstax.paths import CONFIG_PATH
+from snipstax.secrets import protect_secret, unprotect_secret
 # ==============================================================================
 # 6. SETTINGS, HOTKEY DEFINITIONS & OPEN-WEIGHT OCR MODEL REGISTRY
 # ==============================================================================
@@ -117,7 +121,10 @@ HOTKEY_DEFINITIONS: List[Tuple[str, str, str]] = [
     ("region_stack", "Drag Region -> Virtual Stack", "ctrl+alt+shift+3"),
     ("region_folder", "Drag Region -> Save Folder", "ctrl+alt+4"),
     ("region_menu", "Drag Region -> Choose Action (Snip Menu)", "ctrl+alt+s"),
+    ("region_edit", "Drag Region -> Marker Editor", "ctrl+alt+e"),
     ("region_ocr", "Drag Region -> OCR", "ctrl+alt+o"),
+    ("stack_add_clipboard_text", "Add Clipboard Text to Stack", ""),
+    ("clipboard_history_menu", "Open Clipboard History", "ctrl+alt+h"),
     ("stack_rewind", "Rewind Stack (Configured Spots)", "ctrl+alt+z"),
     ("stack_advance", "Pop / Advance Stack Manually", "ctrl+alt+x"),
 ]
@@ -131,14 +138,18 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "fullscreen_scope": "current_monitor",  # current_monitor | primary_monitor | all_monitors
     "notification_style": "toast",  # toast | tray | none
     "region_always_show_action_bar": False,
+    "region_edit_after_capture": False,
     "stack_order": "LIFO",  # LIFO | FIFO
+    "multimodal_stack": False,  # permit both text and image items
+    "clipboard_history_enabled": False,
+    "clipboard_history_limit": 100,
     "auto_pop_on_paste": True,
     "paste_pop_delay_ms": 250,
     "clear_clipboard_when_empty": True,
     "rewind_steps": 1,
     "hotkeys": {k: default for k, _, default in HOTKEY_DEFINITIONS},
     "ocr": {
-        "backend": "local",  # local | remote
+        "backend": "local",  # local | remote | llama_cpp
         "local_model_key": "rapidocr",
         "custom_hf_model_id": "PaddlePaddle/PaddleOCR-VL-1.6",
         "custom_hf_prompt": "OCR:",
@@ -150,9 +161,15 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "max_new_tokens": 2048,
         "copy_to_clipboard": True,
         "show_result_popup": True,
+        "llama_dll_folder": "",
+        "llama_model_path": "",
+        "llama_projector_path": "",
+        "llama_gpu_layers": 0,
+        "llama_context_size": 8192,
         "remote_preset": "openai_compat",  # openai_compat | ollama | custom_json
         "remote_url": "http://localhost:11434/v1/chat/completions",
         "remote_api_key": "",
+        "allow_insecure_remote": False,
         "remote_model": "glm-ocr",
         "remote_timeout_s": 60,
     },
@@ -167,6 +184,10 @@ def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]
         else:
             out[k] = copy.deepcopy(v)
     return out
+
+
+class SecretLoadError(RuntimeError):
+    """The key belongs to another Windows user or cannot be decrypted."""
 
 
 class SettingsManager:
@@ -185,7 +206,7 @@ class SettingsManager:
                         if isinstance(raw, dict):
                             migrated = deep_merge(DEFAULT_SETTINGS, raw)
                             self.path.parent.mkdir(parents=True, exist_ok=True)
-                            self.path.write_text(json.dumps(migrated, indent=2), encoding="utf-8")
+                            self.save(migrated)
                             log(f"Migrated legacy settings from {legacy_path} to {self.path}")
                             return migrated
                     except Exception as exc:
@@ -195,9 +216,25 @@ class SettingsManager:
                 try:
                     raw = json.loads(self.path.read_text(encoding="utf-8"))
                     if isinstance(raw, dict):
-                        return deep_merge(DEFAULT_SETTINGS, raw)
+                        settings = deep_merge(DEFAULT_SETTINGS, raw)
+                        encrypted = settings["ocr"].pop("remote_api_key_protected", "")
+                        if encrypted:
+                            try:
+                                settings["ocr"]["remote_api_key"] = unprotect_secret(encrypted)
+                            except Exception as exc:
+                                raise SecretLoadError("Cannot decrypt saved API key; settings were not overwritten") from exc
+                        return settings
+                except SecretLoadError:
+                    raise
                 except Exception as exc:
                     log(f"Failed to load settings.json: {exc}")
+                    # Preserve the original before a later save can overwrite it.
+                    backup = self.path.with_name(self.path.name + ".corrupt")
+                    if not backup.exists():
+                        try:
+                            shutil.copy2(self.path, backup)
+                        except OSError as backup_exc:
+                            log(f"Failed to back up settings: {backup_exc}")
             return copy.deepcopy(DEFAULT_SETTINGS)
 
     def save(self, new_data: Optional[Dict[str, Any]] = None) -> None:
@@ -205,7 +242,22 @@ class SettingsManager:
             if new_data is not None:
                 self.data = deep_merge(DEFAULT_SETTINGS, new_data)
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+            persisted = copy.deepcopy(self.data)
+            ocr = persisted.get("ocr", {})
+            key = ocr.pop("remote_api_key", "")
+            ocr.pop("remote_api_key_protected", None)
+            if key:
+                ocr["remote_api_key_protected"] = protect_secret(key)
+            fd, temp_name = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=self.path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(persisted, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temp_name, self.path)
+            finally:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
 
     def get(self) -> Dict[str, Any]:
         with self._lock:

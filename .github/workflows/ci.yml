@@ -153,6 +153,15 @@ jobs:
           & $py @cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Smoke test bundled application
+        shell: pwsh
+        run: |
+          $flags = @("--smoke-test")
+          if ("${{ matrix.rapidocr }}" -eq "true") { $flags += "--smoke-rapidocr" }
+          $proc = Start-Process -FilePath "dist/SnipStax-${{ matrix.id }}.exe" -ArgumentList $flags -PassThru
+          if (-not $proc.WaitForExit(120000)) { $proc.Kill(); throw "Smoke test timed out" }
+          if ($proc.ExitCode -ne 0) { throw "Smoke test failed: $($proc.ExitCode)" }
+
       - name: Upload preview EXE artifact
         uses: actions/upload-artifact@v7
         with:

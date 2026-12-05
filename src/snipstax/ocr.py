@@ -11,10 +11,17 @@ import base64
 import io
 import json
 import re
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 import threading
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
+import ipaddress
 from typing import Any, Dict, List, Optional, Tuple
 
 from snipstax.config import OCR_MODELS_BY_KEY, SettingsManager
@@ -23,6 +30,15 @@ from snipstax.logutil import log
 # ==============================================================================
 # 10. OCR ENGINE (6 OPEN-WEIGHT LOCAL MODELS + CUSTOM HF + REMOTE ENDPOINTS)
 # ==============================================================================
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # Never forward a screenshot or bearer token to another URL.
+
+
+def _open_remote(req, timeout):
+    return urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout)
+
 
 def _prepare_ocr_image(img: Image.Image, min_side: int = 48, max_side: int = 2048) -> Image.Image:
     """Keep tiny selections above patch thresholds and cap giant crops to prevent OOM."""
@@ -122,6 +138,12 @@ class OCREngine:
             text, label = self._run_remote(image, ocr_cfg)
             return text, label, time.perf_counter() - t0
 
+        if backend == "llama_cpp":
+            text, label = self._run_llama_cpp(image, ocr_cfg)
+            return text, label, time.perf_counter() - t0
+        if backend != "local":
+            raise ValueError(f"Unknown OCR backend: {backend}")
+
         model_key = override_local_key or ocr_cfg.get("local_model_key", "rapidocr")
         meta = OCR_MODELS_BY_KEY.get(model_key, OCR_MODELS_BY_KEY["rapidocr"])
 
@@ -131,6 +153,44 @@ class OCREngine:
 
         text, label = self._run_transformers_local(image, meta, ocr_cfg)
         return text, label, time.perf_counter() - t0
+
+    def _run_llama_cpp(self, image: Image.Image, cfg: Dict[str, Any]) -> Tuple[str, str]:
+        paths = {"dll_dir": cfg.get("llama_dll_folder", ""), "model_path": cfg.get("llama_model_path", ""),
+                 "projector_path": cfg.get("llama_projector_path", "")}
+        if not all(str(value).strip() for value in paths.values()):
+            raise ValueError("Select the llama.cpp DLL folder, vision model GGUF, and matching projector GGUF in OCR settings.")
+        gpu_layers = int(cfg.get("llama_gpu_layers", 0))
+        context_size = int(cfg.get("llama_context_size", 8192))
+        if not -1 <= gpu_layers <= 999 or not 1024 <= context_size <= 131072:
+            raise ValueError("llama.cpp GPU layers must be -1 to 999 and context size must be 1024 to 131072.")
+        with tempfile.TemporaryDirectory(prefix="snipstax-llama-") as folder:
+            directory = Path(folder)
+            image_path, request_path, response_path = (directory / n for n in ("image.png", "request.json", "response.json"))
+            _prepare_ocr_image(image, min_side=24, max_side=2400).save(image_path, format="PNG")
+            request = {**paths, "image_path": str(image_path),
+                       "prompt": cfg.get("prompt") or "Extract all visible text accurately.",
+                       "max_tokens": int(cfg.get("max_new_tokens", 2048)),
+                       "gpu_layers": gpu_layers, "context_size": context_size}
+            request_path.write_text(json.dumps(request), encoding="utf-8")
+            if getattr(sys, "frozen", False):
+                command = [sys.executable, "--llama-ocr-worker", str(request_path), str(response_path)]
+            else:
+                command = [sys.executable, str(Path(__file__).with_name("llama_worker.py")), str(request_path), str(response_path)]
+            try:
+                result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=600,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("llama.cpp OCR timed out after 10 minutes.") from exc
+            if not response_path.is_file():
+                raise RuntimeError(f"llama.cpp worker exited unexpectedly (code {result.returncode}). Check DLL compatibility and model files.")
+            try:
+                response = json.loads(response_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise RuntimeError("llama.cpp worker returned an invalid response.") from exc
+            if result.returncode or "error" in response:
+                raise RuntimeError(response.get("error", f"llama.cpp worker failed (code {result.returncode})."))
+            return str(response.get("text", "")), f"llama.cpp ({Path(paths['model_path']).name})"
 
     # --- RapidOCR (ONNX, Tiny CPU) ---
     def _run_rapidocr(self, image: Image.Image, keep_loaded: bool) -> str:
@@ -298,8 +358,9 @@ class OCREngine:
             ) from exc
         except ValueError as exc:
             if not trust_rc and "trust_remote_code" in str(exc).lower():
-                load_kwargs["trust_remote_code"] = True
-                model = model_cls.from_pretrained(repo_id, **load_kwargs)
+                raise RuntimeError(
+                    f"Model '{repo_id}' requires remote code. Enable trust_remote_code only if you trust its repository."
+                ) from exc
             else:
                 raise
 
@@ -468,6 +529,17 @@ class OCREngine:
         if not url:
             raise ValueError("Remote OCR Endpoint URL is empty in OCR Settings.")
 
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("Remote OCR endpoint must be an HTTP or HTTPS URL.")
+        host = parsed.hostname.lower()
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host == "localhost"
+        if parsed.scheme == "http" and not loopback and not ocr_cfg.get("allow_insecure_remote", False):
+            raise ValueError("Insecure non-local HTTP OCR endpoint blocked. Use HTTPS or explicitly allow insecure HTTP in settings.")
+
         preset = ocr_cfg.get("remote_preset", "openai_compat")
         api_key = (ocr_cfg.get("remote_api_key") or "").strip()
         model_name = (ocr_cfg.get("remote_model") or "glm-ocr").strip()
@@ -530,7 +602,7 @@ class OCREngine:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with _open_remote(req, timeout=timeout_s) as resp:
                 raw_body = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             err_body = ""

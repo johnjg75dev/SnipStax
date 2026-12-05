@@ -29,10 +29,12 @@ class OCRResultWindow:
         elapsed_s: float,
         copied_initially: bool,
         rerun_fn: Callable[[Image.Image, str, Optional[str], Callable[[str, str, float, Optional[str]], None]], None],
+        add_text_to_stack: Optional[Callable[[str], None]] = None,
     ):
         self.root = root
         self.image = image
         self.rerun_fn = rerun_fn
+        self.add_text_to_stack = add_text_to_stack
 
         self.win = tk.Toplevel(root)
         self.win.title(f"{APP_NAME} - OCR Result")
@@ -69,6 +71,7 @@ class OCRResultWindow:
         self._choices = [(m["name"], "local", m["key"]) for m in OCR_MODEL_REGISTRY if m["key"] != "custom_hf"]
         self._choices.append(("Custom HF Model", "local", "custom_hf"))
         self._choices.append(("Remote Endpoint", "remote", None))
+        self._choices.append(("llama.cpp GGUF", "llama_cpp", None))
         choice_labels = [c[0] for c in self._choices]
 
         self.rerun_var = tk.StringVar(value=choice_labels[0])
@@ -91,6 +94,8 @@ class OCRResultWindow:
 
         ttk.Button(bottom, text="Copy Text to Clipboard", command=self._copy_text).pack(side="left", padx=(0, 6))
         ttk.Button(bottom, text="Save as .txt...", command=self._save_txt).pack(side="left", padx=(0, 6))
+        if self.add_text_to_stack is not None:
+            ttk.Button(bottom, text="Add Text to Stack", command=self._add_to_stack).pack(side="left", padx=(0, 6))
         ttk.Button(bottom, text="Close", command=self.win.destroy).pack(side="right")
 
         self.win.lift()
@@ -110,6 +115,14 @@ class OCRResultWindow:
             self.meta_var.set("Copied current text to clipboard!")
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"Clipboard copy failed:\n{exc}", parent=self.win)
+
+    def _add_to_stack(self) -> None:
+        try:
+            if self.add_text_to_stack is not None:
+                self.add_text_to_stack(self.text_box.get("1.0", "end-1c"))
+                self.meta_var.set("Added edited OCR text to the stack.")
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"Could not add text to stack:\n{exc}", parent=self.win)
 
     def _save_txt(self) -> None:
         txt = self.text_box.get("1.0", "end-1c")
@@ -252,11 +265,14 @@ class StackViewerWindow:
         row = ttk.Frame(self.inner, padding=6, relief="groove", borderwidth=1)
         row.pack(fill="x", pady=3, padx=2)
 
-        thumb = item.image.copy()
-        thumb.thumbnail((110, 70), Image.Resampling.LANCZOS)
-        tk_img = ImageTk.PhotoImage(thumb, master=self.win)
-        self._thumbs.append(tk_img)
-        ttk.Label(row, image=tk_img).pack(side="left", padx=(0, 10))
+        if item.image is not None:
+            thumb = item.image.copy()
+            thumb.thumbnail((110, 70), Image.Resampling.LANCZOS)
+            tk_img = ImageTk.PhotoImage(thumb, master=self.win)
+            self._thumbs.append(tk_img)
+            ttk.Label(row, image=tk_img).pack(side="left", padx=(0, 10))
+        else:
+            ttk.Label(row, text="TEXT", width=10, anchor="center", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 10))
 
         info = ttk.Frame(row)
         info.pack(side="left", fill="both", expand=True)
@@ -266,10 +282,14 @@ class StackViewerWindow:
             font=("Segoe UI", 9, "bold"),
             foreground="#0284C7" if active else "#6B7280",
         ).pack(anchor="w")
-        ttk.Label(
-            info,
-            text=f"{item.source_mode} ({item.image.width}×{item.image.height})  —  {item.title}",
-            font=("Segoe UI", 8),
-        ).pack(anchor="w")
+        if item.image is not None:
+            description = f"{item.source_mode} ({item.image.width}×{item.image.height})  —  {item.title}"
+        else:
+            text = item.text or ""
+            preview = " ".join(text.split())
+            if len(preview) > 120:
+                preview = preview[:117] + "..."
+            description = f"{item.source_mode} ({len(text)} chars)  —  {preview}"
+        ttk.Label(info, text=description, wraplength=480, font=("Segoe UI", 8)).pack(anchor="w")
         if item.saved_path:
             ttk.Label(info, text=f"File: {item.saved_path.name}", font=("Segoe UI", 8)).pack(anchor="w")

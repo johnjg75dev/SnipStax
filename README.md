@@ -40,7 +40,7 @@ snipstax             # Launches silently in the system tray (no console window)
 snipstax-console     # Launches with a console window attached for debugging
 pythonw -m snipstax  # Module invocation
 ```
-To create a Windows Desktop shortcut: right-click the tray icon → **Settings → General & Folders → Create Desktop Shortcut**.
+To create a Windows Desktop shortcut: right-click the tray icon → **Settings → Capture → Create desktop shortcut**.
 
 ---
 
@@ -85,7 +85,7 @@ Download prebuilt binaries from **[GitHub Releases](https://github.com/johnjg75d
 
 ## Default Hotkeys
 
-All shortcuts are customizable in **Tray Icon → Settings → Hotkeys** (or cleared if unused).
+All shortcuts are customizable in **Tray Icon → Settings → Keyboard shortcuts** (or cleared if unused).
 
 | Action | Default Hotkey |
 |---|---|
@@ -98,13 +98,29 @@ All shortcuts are customizable in **Tray Icon → Settings → Hotkeys** (or cle
 | Drag Region → Save Folder | `Ctrl + Alt + 4` |
 | Drag Region → Snip Action Menu | `Ctrl + Alt + S` |
 | Drag Region → OCR | `Ctrl + Alt + O` |
+| Drag Region → Marker Editor | `Ctrl + Alt + E` |
+| Open Clipboard History | `Ctrl + Alt + H` |
 | Rewind Stack *(configured N spots)* | `Ctrl + Alt + Z` |
 | Pop / Advance Stack Manually | `Ctrl + Alt + X` |
 
 ### Inside the Drag-Region Overlay
 - **Switch modes on the fly:** Press `1` (Clipboard), `2` (+Stack), `3` (Save Folder), `4` (OCR), or click the top-center floating HUD.
 - **Cancel:** Press `Esc` or **Right-Click**.
-- **Confirm selection (when action bar is visible):** Press `Enter` or click **Copy / +Stack / Save / OCR**.
+- **Confirm selection (when action bar is visible):** Press `Enter` or click **Copy / +Stack / Save / OCR**. Choose **Edit…** to mark up the selection first.
+
+### Mark up a region capture
+
+Press **Ctrl+Alt+E** or choose **Tray → Edit Region Capture**, then drag a region.
+The editor offers one freehand marker with color and size choices, plus Undo and
+Clear. Choose **Copy to clipboard**, **Add to stack**, **Save to folder**, or
+**Run OCR**, then select **Apply & continue**. **Use original** continues without
+marks; **Cancel** discards the capture. The original captured pixels are not
+modified until you apply the marks, and output retains the capture's full resolution.
+
+You can also choose **Edit…** in the region action bar (Ctrl+Alt+S). To open the
+editor automatically for every region capture, enable **Settings → Capture →
+Open the marker editor after every region capture**. This overrides the action
+bar until it is disabled; direct captures are otherwise unchanged.
 
 ---
 
@@ -121,11 +137,55 @@ All shortcuts are customizable in **Tray Icon → Settings → Hotkeys** (or cle
 6. **Need to re-paste something?** Press `Ctrl+Alt+Z` (or use **Tray → Rewind** / **View Stack & History...**) to push popped items back onto the active stack and clipboard.
 7. **Copied normal text mid-session?** Because the stack tracks `GetClipboardSequenceNumber()`, pasting unrelated copied text will **not** pop your stack. Use **Tray → Restore Current Top to Clipboard** when you're ready to resume pasting screenshots.
 
+### Optional mixed text and image stack
+
+In **Settings → Virtual Stack**, enable **Allow both text and images in the stack**. The existing stack stays image-only by default. Once enabled:
+
+- Copy text in any application, then choose **Tray → Add Clipboard Text to Stack**.
+  You can assign an optional hotkey for that action in **Settings → Keyboard shortcuts**.
+- In the OCR result window, edit the recognized text if desired and choose
+  **Add Text to Stack**. If OCR result windows are disabled, use the clipboard
+  action instead.
+- Images and text share the same FIFO/LIFO order, paste delay, manual advance,
+  rewind, and clipboard ownership checks. The viewer shows a text preview.
+
+When session autosaving is enabled, text items are saved as **plaintext UTF-8
+`.txt` files** alongside images; **Save Session Now** also writes text to disk.
+Turn off stack session autosaving if sensitive text should stay in memory and on
+the clipboard. Disabling mixed mode prevents new text items but does not discard
+text already in the current session.
+
+### Clipboard text history
+
+Clipboard history is **off by default**. Enable **Settings → Clipboard History →
+Record clipboard text history**, set the maximum number of items (1–5,000), and
+use **Ctrl+Alt+H** to open the picker. The shortcut can be changed in the Hotkeys
+tab. Double-click an entry or press Enter to restore the previously focused window
+and paste with Ctrl+V; use Previous/Next for older entries. Pin or move entries
+into named folders, filter pins by folder, and unpin or delete them from the picker.
+Recent unpinned copies remain visible under the selected folder's pins.
+
+Pins count toward the maximum and are never automatically evicted: the oldest
+unpinned entry is removed first. If all available slots are pinned, new copies
+are not saved until a pin is removed or the limit is raised. Reducing the limit
+below the number of pins is rejected. Disabling recording stops collecting new
+items but leaves the picker available to manage or clear existing history.
+
+**Privacy:** text history and pins are saved as plaintext in
+`%LOCALAPPDATA%\SnipStax\clipboard-history.json`, including text placed on the
+clipboard by SnipStax. Passwords, tokens, and other sensitive copied text may be
+recorded. Use **Clear all** in the picker to remove stored entries; disabling the
+feature does not erase them. Only Unicode text is captured. Windows may coalesce
+very rapid clipboard changes or deny access while another application holds the
+clipboard, so individual copies cannot be guaranteed. Pasting requires the original
+window to remain available, accept Ctrl+V, and allow Windows input injection;
+if focus cannot be restored, SnipStax refuses to paste into a different window.
+
 ---
 
 ## Supported Open-Weight OCR Models & Endpoints
 
-Configure your backend in **Settings → OCR & Open-Weight Models**:
+Configure your backend in **Settings → OCR & models**:
 
 | Tier / Model | Approx. Size | Hardware | Best For |
 |---|---|---|---|
@@ -198,3 +258,46 @@ snipstax
 - **Log File:** `%LOCALAPPDATA%\SnipStax\app.log` *(check here if running silently via `snipstax`, `pythonw.exe`, or `.exe`)*
 - **Windows Defender False Positives:** Unsigned PyInstaller `--onefile` executables using global keyboard hooks (`pynput`) can occasionally trigger heuristic warnings. Use `pip install snipstax`, the `.msi` installer, or add a folder exclusion.
 - **`PrintScreen` Hotkey:** Windows 11 reserves `PrintScreen` for the built-in Snipping Tool by default. Either keep the default `Ctrl+Alt+...` hotkeys or disable *"Use the Print screen key to open screen capture"* in **Windows Settings → Accessibility → Keyboard**.
+### Tests and privacy
+
+On Windows, create a virtual environment, run `python -m pip install -e ".[test]"`,
+then run `python -m pytest tests -v`. The core suite does not download OCR models
+or require CUDA; graphical tests may skip when a desktop is unavailable. CI also
+smoke-tests the packaged executables. Optional OCR backends require their respective
+extras and a Windows desktop for manual end-to-end testing.
+
+Remote OCR sends the captured image and prompt to the configured endpoint. Use
+HTTPS for non-local servers; insecure non-local HTTP requires an explicit opt-in
+and exposes both images and API keys to the network. Redirects are not followed.
+API keys saved on Windows are encrypted with DPAPI for the current Windows user;
+this does not protect them from other software running as that user. Existing
+plaintext keys are migrated the next time settings are saved. Corrupt settings are
+backed up as `settings.json.corrupt` before defaults are used; check the log for
+load errors. Model repositories can execute code if remote code is explicitly
+trusted, so enable that option only for repositories you trust.
+
+### llama.cpp GGUF OCR (Windows x64)
+
+In **Settings → OCR & models**, select **llama.cpp GGUF**. Choose the folder containing matching `llama.dll`, `mtmd.dll`,
+`ggml.dll`, and their dependent/backend DLLs, plus a multimodal vision-instruct
+GGUF model and its matching `mmproj` GGUF. A text-only GGUF cannot process images.
+The Output section controls the OCR prompt and token limit; set GPU layers to `0` for
+CPU or `-1` to offload all layers using a compatible GPU build. Context size must
+be large enough for image tokens and the generated response.
+
+The direct C ABI bindings target **llama.cpp v1.1.1** exclusively; DLLs from
+other versions or mixed builds are not supported. For a source build, use that
+exact tag and build shared libraries with `LLAMA_BUILD_MTMD=ON` and
+`LLAMA_BUILD_IS_DEV=OFF`, retaining all dependent DLLs in the same folder. Only
+use libraries and models from sources you trust: loading DLLs executes native
+code. The model's embedded chat template must be supported by llama.cpp's C chat
+template function. The native work runs in a separate process and reloads the
+model for each request; no server executable is required. Temporary image and
+request files are removed after processing, and requests time out after ten
+minutes. This integration has not been validated with every vision architecture
+or GPU build.
+
+For an opt-in native integration check, set `SNIPSTAX_LLAMA_DLL_DIR`,
+`SNIPSTAX_LLAMA_MODEL`, and `SNIPSTAX_LLAMA_MMPROJ` to those paths before
+running `python -m pytest tests/test_llama_cpp.py -v` on Windows. Without all
+three paths, the real-inference test is skipped.

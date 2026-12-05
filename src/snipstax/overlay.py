@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import time
 import tkinter as tk
+from tkinter import messagebox
 from typing import Callable, Dict, Optional, Tuple
 
 from snipstax.capture import capture_virtual_screen
 from snipstax.deps import Image, ImageEnhance, ImageTk, mss
 from snipstax.win32 import get_cursor_pos
+from snipstax.marker_editor import MarkerEditor
+from snipstax.logutil import log
 class SnipOverlay:
     """
     Windows 11-style multi-monitor drag-to-snip overlay.
@@ -33,10 +36,16 @@ class SnipOverlay:
         show_action_bar: bool,
         stack_count: int,
         on_complete: Callable[[Image.Image, str], None],
+        edit_after_capture: bool = False,
+        on_cancel: Optional[Callable[[], None]] = None,
     ):
         self.root = root
         self.show_action_bar = show_action_bar or (initial_mode == "menu")
-        self.mode = "clipboard" if initial_mode == "menu" else initial_mode
+        self.edit_after_capture = edit_after_capture or initial_mode == "edit"
+        self.mode = "clipboard" if initial_mode in ("menu", "edit") else initial_mode
+        self.on_cancel = on_cancel
+        self._editor: Optional[MarkerEditor] = None
+        self._finished = False
         self.stack_count = stack_count
         self.on_complete = on_complete
 
@@ -219,7 +228,9 @@ class SnipOverlay:
         self._has_selection = True
         self._draw_selection(x1, y1, x2, y2)
 
-        if self.show_action_bar:
+        if self.edit_after_capture:
+            self._edit_selection()
+        elif self.show_action_bar:
             self._show_post_drag_bar(x1, y1, x2, y2)
         else:
             self._finish_with_mode(self.mode)
@@ -283,6 +294,11 @@ class SnipOverlay:
             ).pack(side="left", padx=3)
 
         tk.Button(
+            bar, text="Edit…", font=("Segoe UI", 9, "bold"), bg="#8b5cf6", fg="white",
+            bd=0, padx=10, pady=4, cursor="hand2", command=self._edit_selection,
+        ).pack(side="left", padx=3)
+
+        tk.Button(
             bar,
             text="Redo",
             font=("Segoe UI", 9),
@@ -310,8 +326,38 @@ class SnipOverlay:
 
         self._action_bar = bar
         by = y2 + 10 if (y2 + 58) < self.vh else max(60, y1 - 48)
-        bx = max(12, min(self.vw - 380, x1))
+        bar.update_idletasks()
+        bar_width = bar.winfo_reqwidth()
+        bx = max(0, min(max(0, self.vw - bar_width), x1))
         self.canvas.create_window(bx, by, anchor="nw", window=bar, tags="action_bar")
+
+    def _edit_selection(self) -> None:
+        if self._sel_box is None or self._finished:
+            return
+        cropped = self.full_img.crop(self._sel_box)
+        self._cleanup()
+
+        def complete(image: Image.Image, mode: str) -> None:
+            if self._finished:
+                return
+            self._editor = None
+            self._finished = True
+            self.on_complete(image, mode)
+
+        def cancelled() -> None:
+            if self._finished:
+                return
+            self._editor = None
+            self._finished = True
+            if self.on_cancel is not None:
+                self.on_cancel()
+
+        try:
+            self._editor = MarkerEditor(self.root, cropped, self.mode, complete, cancelled)
+        except Exception as exc:
+            log(f"Could not open marker editor: {exc}")
+            cancelled()
+            messagebox.showerror("SnipStax", f"Could not open marker editor:\n{exc}", parent=self.root)
 
     def _redo_selection(self) -> None:
         self._destroy_action_bar()
@@ -324,16 +370,27 @@ class SnipOverlay:
             self._finish_with_mode(self.mode)
 
     def _finish_with_mode(self, mode_name: str) -> None:
+        if self._finished:
+            return
         if self._sel_box is None:
             self.cancel()
             return
         x1, y1, x2, y2 = self._sel_box
         cropped = self.full_img.crop((x1, y1, x2, y2))
+        self._finished = True
         self._cleanup()
         self.on_complete(cropped, mode_name)
 
     def cancel(self) -> None:
+        if self._finished:
+            return
+        if self._editor is not None:
+            self._editor.cancel()
+            return
+        self._finished = True
         self._cleanup()
+        if self.on_cancel is not None:
+            self.on_cancel()
 
     def _cleanup(self) -> None:
         try:
