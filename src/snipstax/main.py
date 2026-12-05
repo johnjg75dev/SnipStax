@@ -176,15 +176,31 @@ def main() -> None:
         idx = sys.argv.index("--llama-ocr-worker")
         sys.exit(worker_main(sys.argv[idx + 1], sys.argv[idx + 2]))
     if "--smoke-test" in sys.argv:
-        # Import bundled backends without starting a tray, downloading models, or touching the clipboard.
-        if "--smoke-rapidocr" in sys.argv:
-            import rapidocr
-            import onnxruntime
-        if "--smoke-vlm" in sys.argv:
-            import torch
-            import torchvision
-            from transformers import AutoProcessor
-        return
+        # Import bundled backends without starting a tray, downloading models, or touching
+        # the clipboard. Each step is logged to app.log so a CI smoke-test failure or
+        # timeout pinpoints the exact import that hung or crashed inside the frozen bundle.
+        log("smoke test: starting backend imports")
+        try:
+            if "--smoke-rapidocr" in sys.argv:
+                import rapidocr
+                import onnxruntime
+                log("smoke test: rapidocr + onnxruntime OK")
+            if "--smoke-vlm" in sys.argv:
+                import torch
+                log(f"smoke test: torch {torch.__version__} OK")
+                import torchvision
+                log(f"smoke test: torchvision {torchvision.__version__} OK")
+                import transformers
+                from transformers import AutoProcessor
+                log(f"smoke test: transformers {transformers.__version__} OK (AutoProcessor importable)")
+        except BaseException:
+            log(f"smoke test: backend import failed:\n{traceback.format_exc()}")
+            os._exit(1)
+        # A bare import of torch/transformers can leave non-daemon background threads
+        # running, which keeps the interpreter alive forever after main() returns.
+        # The smoke test only verifies imports, so terminate the process unconditionally.
+        log("smoke test: all backend imports OK, exiting")
+        os._exit(0)
     _setup_pythonw_stdio()
     _enable_dpi_awareness()
 

@@ -506,14 +506,35 @@ jobs:
 
       - name: Smoke test bundled application
         shell: pwsh
+        env:
+          # Import-time only: never touch the network (a hung hub request would block the smoke exe).
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
         run: |
           $exe = if ($env:VAR_BUNDLE -eq "onefile") { "dist/SnipStax.exe" } else { "dist/SnipStax/SnipStax.exe" }
           $flags = @("--smoke-test")
           if ($env:VAR_RAPIDOCR -eq "true") { $flags += "--smoke-rapidocr" }
           if ($env:VAR_PYTORCH -ne "none") { $flags += "--smoke-vlm" }
+          # VLM bundles load 100+ torch DLLs from disk on first launch (~3.5 GB for CUDA);
+          # on a cold CI runner (antivirus + cold disk cache) that can take minutes, so
+          # allow 10 minutes for VLM variants and 3 minutes for the smaller bundles.
+          $timeoutMs = if ($env:VAR_PYTORCH -ne "none") { 600000 } else { 180000 }
+          $appLog = Join-Path $env:LOCALAPPDATA "SnipStax\app.log"
           $proc = Start-Process -FilePath $exe -ArgumentList $flags -PassThru
-          if (-not $proc.WaitForExit(180000)) { $proc.Kill(); throw "Smoke test timed out" }
-          if ($proc.ExitCode -ne 0) { throw "Smoke test failed: $($proc.ExitCode)" }
+          if (-not $proc.WaitForExit($timeoutMs)) {
+            $proc.Kill()
+            Write-Host "::group::Smoke test timed out - app.log ($appLog)"
+            if (Test-Path $appLog) { Get-Content $appLog -Tail 200 } else { Write-Host "(app.log was not created)" }
+            Write-Host "::endgroup::"
+            throw "Smoke test timed out after $timeoutMs ms"
+          }
+          if ($proc.ExitCode -ne 0) {
+            Write-Host "::group::Smoke test failed (exit $($proc.ExitCode)) - app.log ($appLog)"
+            if (Test-Path $appLog) { Get-Content $appLog -Tail 200 } else { Write-Host "(app.log was not created)" }
+            Write-Host "::endgroup::"
+            throw "Smoke test failed: $($proc.ExitCode)"
+          }
+          Write-Host "Smoke test OK: $exe $($flags -join ' ')"
 
       - name: Build Windows MSI installer (WiX Toolset v3.14)
         if: matrix.build_msi == true

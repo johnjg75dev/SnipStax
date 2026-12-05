@@ -43,5 +43,9 @@ if _MISSING_DEPS:
         f"Install them with:\n    pip install {pkg_str}"
     )
     log(msg)
-    show_windows_messagebox(f"{APP_NAME} - Missing Dependencies", msg, 0x10)
+    # The message box is modal: in a headless smoke test (CI) it would block the
+    # process forever before sys.exit() is reached. Only show it for interactive
+    # launches; smoke mode relies on the log + non-zero exit code instead.
+    if "--smoke-test" not in sys.argv:
+        show_windows_messagebox(f"{APP_NAME} - Missing Dependencies", msg, 0x10)
     sys.exit(1)
