@@ -448,6 +448,13 @@ jobs:
             # surfaces it as "Could not import module 'AutoProcessor'".
             $argsList += @(
               "--collect-all", "transformers",
+              # transformers 5.x imports `kernels` eagerly (transformers.integrations.hub_kernels),
+              # and kernels reads its own data file kernels/_internals/python_depends.json at
+              # import time. PyInstaller cannot see that read, so the data must be collected
+              # explicitly or the frozen app dies with
+              # "FileNotFoundError: Cannot load dependency data, is `kernels` correctly installed?"
+              # (surfaced by transformers as "Could not import module 'AutoProcessor'").
+              "--collect-all", "kernels",
               "--collect-all", "accelerate",
               "--collect-all", "torch",
               "--collect-all", "torchvision",
@@ -501,6 +508,14 @@ jobs:
               if (-not $tvOps) {
                 Write-Warning "torchvision native ops (_C_stable*.pyd) are MISSING from dist\SnipStax\_internal\torchvision. Local VLM models will fail to load with 'Could not import module AutoProcessor' (root cause: 'operator torchvision::nms does not exist'). Ensure PyInstaller is run with --collect-all torchvision."
               }
+            }
+
+            # Same class of failure as torchvision: `kernels` loads python_depends.json from disk
+            # at import time, so a bundle without it fails the transformers import with
+            # "Cannot load dependency data, is `kernels` correctly installed?".
+            $kernelsData = Join-Path $distDir "SnipStax\_internal\kernels\_internals\python_depends.json"
+            if (-not (Test-Path $kernelsData)) {
+              Write-Warning "kernels data file (kernels\_internals\python_depends.json) is MISSING from dist\SnipStax\_internal. transformers will fail to import with 'Cannot load dependency data, is `kernels` correctly installed?'. Ensure PyInstaller is run with --collect-all kernels."
             }
           }
 
