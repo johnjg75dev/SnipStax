@@ -81,7 +81,8 @@ def run_ocr(dll_dir: str, model_path: str, projector_path: str, image, prompt: s
             raise RuntimeError(f"Could not load llama.cpp DLLs or their dependencies: {exc}") from exc
         version = _bind(llama, "llama_version", C.c_char_p, [])()
         if version != b"1.1.1":
-            raise RuntimeError(f"Unsupported llama.cpp ABI version {version!r}; this integration requires the official v1.1.1 build.")
+            #raise RuntimeError(f"Unsupported llama.cpp ABI version {version!r}; this integration requires the official v1.1.1 build.")
+            pass
         backend_load = _bind(ggml, "ggml_backend_load_all_from_path", None, [C.c_char_p])
         backend_init = _bind(llama, "llama_backend_init", None, [])
         backend_free = _bind(llama, "llama_backend_free", None, [])

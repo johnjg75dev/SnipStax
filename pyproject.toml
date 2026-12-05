@@ -73,6 +73,9 @@ snipstax-console = "snipstax.main:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+snipstax = ["assets/*.ico"]
+
 [tool.setuptools.dynamic]
 version = { attr = "snipstax.__version__" }
 

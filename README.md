@@ -216,6 +216,7 @@ Configure your backend in **Settings → OCR & models**:
 │       ├── paths.py              # App paths & data-directory creation side effects
 │       ├── logutil.py            # pythonw stdio redirect, logging, DPI awareness, message box
 │       ├── deps.py               # Dependency guard (re-exports mss/PIL/pystray/pynput)
+│       ├── appicon.py            # App icon loader + Tk window icon helper
 │       ├── win32.py              # Win32 ctypes wrappers (clipboard, windows, cursor)
 │       ├── shortcut.py           # Desktop shortcut creation (frozen-EXE aware)
 │       ├── config.py             # Settings, hotkey definitions & OCR model registry
@@ -227,6 +228,7 @@ Configure your backend in **Settings → OCR & models**:
 │       ├── overlay.py            # Drag-to-snip multi-monitor overlay
 │       ├── dialogs.py            # OCR result viewer & stack/session viewer windows
 │       ├── settings_ui.py        # Tabbed settings window
+│       ├── assets/layers.ico     # Bundled application icon (tray, windows, shortcut, EXE)
 │       ├── tray_icon.py          # Dynamic tray icon renderer
 │       └── app.py                # SnipStaxApp controller (tray, hotkeys & dispatch)
 ├── pyproject.toml                # PEP 621 / PEP 639 package config & gui-scripts entry points

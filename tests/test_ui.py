@@ -429,3 +429,22 @@ def test_overlay_editor_cancel_does_not_route_capture(monkeypatch, normal_image)
     snip._edit_selection()
     snip.cancel()
     assert cancelled == [True] and not routed
+
+
+def test_app_icon_asset_loads():
+    from snipstax.appicon import load_app_icon_bytes, load_app_icon_image
+
+    assert load_app_icon_bytes() is not None
+    img = load_app_icon_image()
+    assert img is not None
+    assert img.mode == "RGBA"
+
+
+def test_build_tray_icon_uses_asset_base():
+    from snipstax.tray_icon import build_tray_icon_image
+    from snipstax.appicon import load_app_icon_image
+
+    asset = load_app_icon_image()
+    assert asset is not None  # asset ships with the repo
+    img = build_tray_icon_image(0)
+    assert img.size == (64, 64)

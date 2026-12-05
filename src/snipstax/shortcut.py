@@ -47,6 +47,14 @@ def create_desktop_shortcut() -> Path:
             desktop_dir = onedrive_desktop
 
     shortcut_path = desktop_dir / f"{APP_NAME}.lnk"
+
+    icon_loc_line = ""
+    if not getattr(sys, "frozen", False):
+        icon_src = Path(__file__).resolve().parent / "assets" / "layers.ico"
+        if icon_src.exists():
+            il = str(icon_src).replace("'", "''")
+            icon_loc_line = f"$Shortcut.IconLocation = '{il},0'; "
+
     # Escape single quotes for PowerShell
     sp = str(shortcut_path).replace("'", "''")
     te = target_exe.replace("'", "''")
@@ -60,6 +68,7 @@ def create_desktop_shortcut() -> Path:
         f"$Shortcut.Arguments = '{ar}'; "
         f"$Shortcut.WorkingDirectory = '{wd}'; "
         f"$Shortcut.Description = '{APP_NAME} - Background Screenshot, Stack & OCR'; "
+        + icon_loc_line +
         "$Shortcut.Save()"
     )
 

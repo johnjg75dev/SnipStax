@@ -16,6 +16,7 @@ from typing import Callable, Optional
 import tkinter as tk
 from tkinter import messagebox
 
+from snipstax.appicon import apply_window_icon
 from snipstax.clipboard_history import ClipboardHistory
 from snipstax.clipboard_monitor import ClipboardMonitor
 from snipstax.clipboard_ui import ClipboardHistoryWindow
@@ -48,6 +49,7 @@ class SnipStaxApp:
         self.root = tk.Tk()
         self.root.withdraw()
         self.root.title(APP_NAME)
+        apply_window_icon(self.root)
 
         self.toast = ToastManager(self.root)
         self.ocr_engine = OCREngine(self.settings_mgr)
