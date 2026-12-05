@@ -39,20 +39,29 @@ def stack_env(tmp_path, settings_mgr, monkeypatch):
     settings_mgr.data["save_stack_session_to_folder"] = True
     settings_mgr.save()
 
-    calls = {"set_image": 0, "clear": 0, "seq": 7}
+    calls = {"set_image": 0, "set_text": 0, "text": None, "clear": 0, "seq": 7}
     events = {"notify": [], "state_change": 0}
 
     def fake_set_clipboard_image(img):
         calls["set_image"] += 1
-        return 1000 + calls["set_image"]
+        calls["seq"] = 1000 + calls["set_image"]
+        return calls["seq"]
 
-    def fake_clear_clipboard():
-        calls["clear"] += 1
+    def fake_set_clipboard_text(text):
+        calls["set_text"] += 1
+        calls["text"] = text
+        calls["seq"] = 2000 + calls["set_text"]
+        return calls["seq"]
+
+    def fake_clear_clipboard(expected_seq=None):
+        if expected_seq is None or expected_seq == calls["seq"]:
+            calls["clear"] += 1
 
     def fake_get_clipboard_seq():
         return calls["seq"]
 
     monkeypatch.setattr(stack_mod, "set_clipboard_image", fake_set_clipboard_image)
+    monkeypatch.setattr(stack_mod, "set_clipboard_text", fake_set_clipboard_text)
     monkeypatch.setattr(stack_mod, "clear_clipboard", fake_clear_clipboard)
     monkeypatch.setattr(stack_mod, "get_clipboard_seq", fake_get_clipboard_seq)
 

@@ -288,3 +288,165 @@ def test_jpeg_session_format(stack_env, normal_image):
     mgr.settings_mgr.save()
     item = _push(mgr, normal_image, "a")
     assert item.saved_path.suffix == ".jpg"
+
+def test_delayed_paste_does_not_pop_new_capture(stack_env, normal_image, small_image, monkeypatch):
+    import snipstax.stack as stack
+    timers = []
+    class Timer:
+        def __init__(self, delay, fn): self.fn = fn; timers.append(self)
+        def start(self): pass
+    monkeypatch.setattr(stack.threading, "Timer", Timer)
+    mgr, calls, _ = stack_env
+    _push(mgr, normal_image)
+    mgr.handle_paste_trigger()
+    _push(mgr, small_image)
+    timers[0].fn()
+    assert mgr.snapshot_state()["active_count"] == 2
+
+
+def test_old_timer_cannot_pop_after_clear_and_new_session(stack_env, normal_image, monkeypatch):
+    import snipstax.stack as stack
+    timers = []
+    class Timer:
+        def __init__(self, delay, fn): self.fn = fn; timers.append(self)
+        def start(self): pass
+    monkeypatch.setattr(stack.threading, "Timer", Timer)
+    mgr, calls, _ = stack_env
+    _push(mgr, normal_image)
+    mgr.handle_paste_trigger()
+    mgr.clear_stack()
+    _push(mgr, normal_image)
+    mgr.handle_paste_trigger()
+    timers[0].fn()
+    assert mgr.snapshot_state()["active_count"] == 1
+    timers[1].fn()
+    assert mgr.snapshot_state()["active_count"] == 0
+
+
+@pytest.mark.parametrize("action", ["manual_advance", "clear_stack"])
+def test_clearing_stack_preserves_external_clipboard(stack_env, normal_image, action):
+    mgr, calls, _ = stack_env
+    _push(mgr, normal_image)
+    calls["seq"] = 99999
+    getattr(mgr, action)()
+    assert calls["clear"] == 0
+
+
+def test_text_requires_multimodal_opt_in(stack_env):
+    mgr, calls, events = stack_env
+    with pytest.raises(ValueError, match="Enable multimodal"):
+        mgr.push_text("hello")
+    assert mgr.snapshot_state()["total_count"] == 0
+    assert calls["set_text"] == 0
+
+
+@pytest.mark.parametrize("order", ["LIFO", "FIFO"])
+def test_mixed_items_clipboard_advance_and_rewind(stack_env, normal_image, order):
+    mgr, calls, events = stack_env
+    mgr.settings_mgr.data.update({"multimodal_stack": True, "stack_order": order})
+    image = mgr.push_capture(normal_image, "Image")
+    text = mgr.push_text("Hello 🌍\nsecond line", "OCR Text")
+    assert image.kind == "image" and text.kind == "text"
+    if order == "LIFO":
+        assert calls["text"] == text.text
+        mgr.manual_advance()
+        assert mgr.snapshot_state()["top_item_id"] == image.item_id
+        assert calls["set_image"] == 2
+    else:
+        assert calls["set_text"] == 0
+        mgr.manual_advance()
+        assert mgr.snapshot_state()["top_item_id"] == text.item_id
+        assert calls["text"] == text.text
+    assert mgr.rewind() == 1
+    assert mgr.snapshot_state()["top_item_id"] == (text.item_id if order == "LIFO" else image.item_id)
+
+
+def test_mixed_autopaste_and_restore(stack_env, normal_image, monkeypatch):
+    import snipstax.stack as stack
+    timers = []
+    class Timer:
+        def __init__(self, delay, fn): self.fn = fn; timers.append(self)
+        def start(self): pass
+    monkeypatch.setattr(stack.threading, "Timer", Timer)
+    mgr, calls, _ = stack_env
+    mgr.settings_mgr.data["multimodal_stack"] = True
+    mgr.push_capture(normal_image, "Image")
+    mgr.push_text("mixed text")
+    mgr.handle_paste_trigger()
+    timers[0].fn()
+    assert mgr.snapshot_state()["active_count"] == 1
+    assert calls["set_image"] == 2
+    assert mgr.rewind() == 1
+    assert calls["text"] == "mixed text"
+    calls["seq"] = 99999
+    assert mgr.restore_top_to_clipboard()
+    assert calls["text"] == "mixed text"
+
+
+def test_text_sessions_are_utf8_and_preserve_line_endings(stack_env, normal_image):
+    mgr, calls, events = stack_env
+    mgr.settings_mgr.data["multimodal_stack"] = True
+    original = "First\r\nSecond 😀\n"
+    text = mgr.push_text(original)
+    image = mgr.push_capture(normal_image, "Image")
+    assert text.saved_path.suffix == ".txt"
+    assert text.saved_path.read_bytes() == original.encode("utf-8")
+    assert image.saved_path.suffix == ".png"
+    assert mgr.save_session_now() == text.saved_path.parent
+
+
+def test_manual_save_ram_only_mixed_session(stack_env, normal_image):
+    mgr, calls, _ = stack_env
+    mgr.settings_mgr.data.update({"multimodal_stack": True, "save_stack_session_to_folder": False})
+    image = mgr.push_capture(normal_image, "Image")
+    text = mgr.push_text("no autosave")
+    assert image.saved_path is None and text.saved_path is None
+    folder = mgr.save_session_now()
+    assert image.saved_path.exists() and text.saved_path.read_text(encoding="utf-8") == "no autosave"
+    assert text.saved_path.parent == folder
+
+
+def test_existing_text_still_pastes_after_mode_disabled(stack_env):
+    mgr, calls, _ = stack_env
+    mgr.settings_mgr.data["multimodal_stack"] = True
+    mgr.push_text("kept")
+    mgr.settings_mgr.data["multimodal_stack"] = False
+    assert mgr.restore_top_to_clipboard()
+    assert calls["text"] == "kept"
+    with pytest.raises(ValueError):
+        mgr.push_text("new")
+
+
+@pytest.mark.parametrize("text", ["", "a\0b"])
+def test_invalid_text_rejected_without_state_change(stack_env, text):
+    mgr, calls, _ = stack_env
+    mgr.settings_mgr.data["multimodal_stack"] = True
+    with pytest.raises(ValueError):
+        mgr.push_text(text)
+    assert mgr.snapshot_state()["total_count"] == 0
+
+
+@pytest.mark.parametrize("order", ["LIFO", "FIFO"])
+def test_text_first_then_image_preserves_paste_order(stack_env, normal_image, order):
+    mgr, calls, _ = stack_env
+    mgr.settings_mgr.data.update({"multimodal_stack": True, "stack_order": order})
+    first = mgr.push_text("first text")
+    second = mgr.push_capture(normal_image, "Image")
+    assert mgr.snapshot_state()["top_item_id"] == (second.item_id if order == "LIFO" else first.item_id)
+    mgr.manual_advance()
+    assert mgr.snapshot_state()["top_item_id"] == (first.item_id if order == "LIFO" else second.item_id)
+    if order == "LIFO":
+        assert calls["text"] == "first text"
+    else:
+        assert calls["set_image"] == 1
+
+
+def test_text_clipboard_overwrite_does_not_pop_or_clear(stack_env):
+    mgr, calls, _ = stack_env
+    mgr.settings_mgr.data["multimodal_stack"] = True
+    mgr.push_text("stack text")
+    calls["seq"] = 99999
+    mgr.handle_paste_trigger()
+    assert mgr.snapshot_state()["active_count"] == 1
+    mgr.clear_stack()
+    assert calls["clear"] == 0

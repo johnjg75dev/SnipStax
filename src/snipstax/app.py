@@ -16,6 +16,9 @@ from typing import Callable, Optional
 import tkinter as tk
 from tkinter import messagebox
 
+from snipstax.clipboard_history import ClipboardHistory
+from snipstax.clipboard_monitor import ClipboardMonitor
+from snipstax.clipboard_ui import ClipboardHistoryWindow
 from snipstax.capture import (
     capture_active_window,
     capture_fullscreen,
@@ -34,7 +37,7 @@ from snipstax.settings_ui import SettingsWindow
 from snipstax.stack import VirtualStackManager
 from snipstax.toast import ToastManager
 from snipstax.tray_icon import build_tray_icon_image
-from snipstax.win32 import set_clipboard_image, set_clipboard_text
+from snipstax.win32 import foreground_target, get_clipboard_text, paste_text_to_window, set_clipboard_image, set_clipboard_text
 # ==============================================================================
 # 13. MAIN APPLICATION CONTROLLER (TKINTER MAIN THREAD + PYSTRAY + DISPATCH)
 # ==============================================================================
@@ -64,10 +67,29 @@ class SnipStaxApp:
         self._tray_icon: Optional[pystray.Icon] = None
         self._ocr_busy = False
         self._quitting = False
+        self._clipboard_history_win = None
+        self.clipboard_history = None
+        self.clipboard_monitor = None
+        self._history_start_error = None
+        try:
+            cfg = self.settings_mgr.get()
+            self.clipboard_history = ClipboardHistory(enabled=cfg.get("clipboard_history_enabled", False),
+                                                      limit=cfg.get("clipboard_history_limit", 100))
+            self.clipboard_monitor = ClipboardMonitor(self.clipboard_history, on_error=self._history_listener_error)
+        except Exception as exc:
+            self._history_start_error = str(exc)
+            log(f"Clipboard history unavailable: {exc}")
 
         self.input_mgr.update_bindings(self.settings_mgr.get().get("hotkeys", {}))
         self.input_mgr.start()
         self._start_tray()
+        if self._history_start_error:
+            self.root.after(0, lambda: self.notify("Clipboard History Unavailable", self._history_start_error))
+        elif self.clipboard_history is not None and self.clipboard_history.enabled:
+            self.root.after(0, self.clipboard_monitor.start)
+
+    def _history_listener_error(self, message: str) -> None:
+        self.notify("Clipboard History Unavailable", message)
 
     def dispatch_ui(self, fn: Callable[[], None]) -> None:
         if not self._quitting:
@@ -98,7 +120,8 @@ class SnipStaxApp:
         try:
             self._tray_icon.icon = build_tray_icon_image(cnt)
             self._tray_icon.title = f"{APP_NAME} (Stack: {cnt})" if cnt > 0 else APP_NAME
-            self._tray_icon.update_menu()
+            # Menu labels and enabled states depend on the current stack/settings.
+            self._tray_icon.menu = self._build_tray_menu()
         except Exception:
             pass
 
@@ -180,10 +203,19 @@ class SnipStaxApp:
                 lambda: self.trigger_action("region_menu", from_tray=True),
             ),
             pystray.MenuItem(
+                f"Edit Region Capture...{self._hk_suffix('region_edit')}",
+                lambda: self.trigger_action("region_edit", from_tray=True),
+            ),
+            pystray.MenuItem(
                 f"Drag Region -> OCR{self._hk_suffix('region_ocr')}",
                 lambda: self.trigger_action("region_ocr", from_tray=True),
             ),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                f"Add Clipboard Text to Stack{self._hk_suffix('stack_add_clipboard_text')}",
+                lambda: self.trigger_action("stack_add_clipboard_text"),
+                enabled=bool(cfg.get("multimodal_stack", False)),
+            ),
             pystray.MenuItem(
                 f"Rewind Stack ({rw_steps} spot{'s' if rw_steps != 1 else ''}){self._hk_suffix('stack_rewind')}",
                 lambda: self.stack_mgr.rewind(None),
@@ -221,6 +253,15 @@ class SnipStaxApp:
     # --- Action Dispatcher ---
     def trigger_action(self, action_id: str, from_tray: bool = False) -> None:
         try:
+            if action_id == "clipboard_history_menu":
+                target = foreground_target()
+                self.dispatch_ui(lambda: self.open_clipboard_history(target))
+                return
+            if action_id == "stack_add_clipboard_text":
+                if not self.settings_mgr.get().get("multimodal_stack", False):
+                    raise ValueError("Enable multimodal stack in Settings before adding text.")
+                self.stack_mgr.push_text(get_clipboard_text(), source_mode="Clipboard Text")
+                return
             if action_id == "stack_rewind":
                 self.stack_mgr.rewind(None)
                 return
@@ -270,11 +311,14 @@ class SnipStaxApp:
 
         def _on_snip_done(cropped: Image.Image, chosen_mode: str) -> None:
             self._active_overlay = None
-            threading.Thread(
-                target=self._route_captured_image,
-                args=(cropped, chosen_mode, "Region", f"{cropped.width}x{cropped.height}"),
-                daemon=True,
-            ).start()
+            def _route():
+                try:
+                    self._route_captured_image(cropped, chosen_mode, "Region", f"{cropped.width}x{cropped.height}")
+                except Exception as exc:
+                    log(f"Region capture failed: {traceback.format_exc()}")
+                    self.notify(f"{APP_NAME} Error", str(exc))
+
+            threading.Thread(target=_route, daemon=True).start()
 
         self._active_overlay = SnipOverlay(
             self.root,
@@ -282,6 +326,8 @@ class SnipStaxApp:
             show_action_bar=show_bar,
             stack_count=stack_cnt,
             on_complete=_on_snip_done,
+            edit_after_capture=bool(cfg.get("region_edit_after_capture", False)),
+            on_cancel=lambda: setattr(self, "_active_overlay", None),
         )
 
     def _route_captured_image(self, img: Image.Image, dest: str, source_mode: str, title: str) -> None:
@@ -318,7 +364,9 @@ class SnipStaxApp:
         self._ocr_busy = True
         cfg = self.settings_mgr.get()
         ocr_cfg = cfg["ocr"]
-        if ocr_cfg.get("backend", "local") == "remote":
+        if ocr_cfg.get("backend", "local") == "llama_cpp":
+            model_hint = f"llama.cpp ({Path(ocr_cfg.get('llama_model_path', '')).name or 'GGUF'})"
+        elif ocr_cfg.get("backend", "local") == "remote":
             model_hint = f"Remote ({ocr_cfg.get('remote_model', '')})"
         else:
             m = OCR_MODELS_BY_KEY.get(ocr_cfg.get("local_model_key", "rapidocr"), OCR_MODELS_BY_KEY["rapidocr"])
@@ -347,6 +395,7 @@ class SnipStaxApp:
                             dt,
                             copied,
                             self._rerun_ocr_async,
+                            add_text_to_stack=(self._add_ocr_text_to_stack if cfg.get("multimodal_stack", False) else None),
                         )
                     )
                 else:
@@ -366,6 +415,9 @@ class SnipStaxApp:
                 self._update_tray_appearance()
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _add_ocr_text_to_stack(self, text: str) -> None:
+        self.stack_mgr.push_text(text, source_mode="OCR Text")
 
     def _rerun_ocr_async(
         self,
@@ -390,6 +442,17 @@ class SnipStaxApp:
         threading.Thread(target=_worker, daemon=True).start()
 
     # --- Windows / Tray Callbacks ---
+    def open_clipboard_history(self, target: tuple[int, int]) -> None:
+        if self.clipboard_history is None:
+            self.notify("Clipboard History Unavailable", "Check the log and clipboard history file.")
+            return
+        if self._clipboard_history_win is not None and self._clipboard_history_win.win.winfo_exists():
+            self._clipboard_history_win.refresh()
+            self._clipboard_history_win.win.lift()
+            self._clipboard_history_win.listbox.focus_set()
+            return
+        self._clipboard_history_win = ClipboardHistoryWindow(self.root, self.clipboard_history, target, paste_text_to_window)
+
     def open_settings(self) -> None:
         def _open():
             if self._settings_win is not None and self._settings_win.win.winfo_exists():
@@ -403,12 +466,24 @@ class SnipStaxApp:
                 self.ocr_engine,
                 on_applied=self._on_settings_applied,
                 on_open_stack_viewer=self.open_stack_viewer,
+                clipboard_history_mgr=self.clipboard_history,
             )
         self.dispatch_ui(_open)
 
     def _on_settings_applied(self) -> None:
         cfg = self.settings_mgr.get()
         self.input_mgr.update_bindings(cfg.get("hotkeys", {}))
+        if self.clipboard_history is not None:
+            try:
+                self.clipboard_history.configure(bool(cfg.get("clipboard_history_enabled", False)),
+                                                 int(cfg.get("clipboard_history_limit", 100)))
+                if self.clipboard_history.enabled:
+                    self.clipboard_monitor.start()
+                else:
+                    self.clipboard_monitor.stop()
+            except Exception as exc:
+                log(f"Could not apply clipboard history settings: {exc}")
+                self.notify("Clipboard History Error", str(exc))
         self._update_tray_appearance()
         self.notify("Settings Saved", "Hotkeys and preferences updated immediately.")
 
@@ -438,6 +513,11 @@ class SnipStaxApp:
     def quit(self) -> None:
         self._quitting = True
         log("Shutting down SnipStax...")
+        try:
+            if self.clipboard_monitor is not None:
+                self.clipboard_monitor.stop()
+        except Exception:
+            pass
         try:
             self.input_mgr.stop()
         except Exception:

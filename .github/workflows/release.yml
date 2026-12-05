@@ -161,14 +161,37 @@ jobs:
               out.write(f"matrix={json.dumps({'include': variants})}\n")
           PY
 
+      - name: Verify tag points to this workflow commit
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          tag = os.environ["TAG"]
+          refs = subprocess.check_output(["git", "ls-remote", "--tags", os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + ".git", "refs/tags/" + tag, "refs/tags/" + tag + "^{}"], text=True)
+          found = {ref: sha for sha, ref in (line.split() for line in refs.splitlines())}
+          commit = found.get("refs/tags/" + tag + "^{}", found.get("refs/tags/" + tag))
+          if commit and commit != os.environ["GITHUB_SHA"]:
+              raise SystemExit("Existing release tag points to a different commit than this workflow; rerun on the tag commit.")
+          PY
+
   test:
     name: Unit Tests (Windows, no CUDA)
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+
+      - name: Verify package version matches release
+        shell: pwsh
+        env:
+          FILE_TAG: ${{ needs.prepare.outputs.file_tag }}
+        run: |
+          $version = & python -c "import sys; sys.path.insert(0, 'src'); import snipstax; print(snipstax.__version__)"
+          if ($LASTEXITCODE -ne 0 -or "v$version" -ne $env:FILE_TAG) { throw "Package version does not match release tag" }
 
       - name: Install test dependencies (core + pytest only — no torch/CUDA)
         shell: pwsh
@@ -481,6 +504,17 @@ jobs:
             }
           }
 
+      - name: Smoke test bundled application
+        shell: pwsh
+        run: |
+          $exe = if ($env:VAR_BUNDLE -eq "onefile") { "dist/SnipStax.exe" } else { "dist/SnipStax/SnipStax.exe" }
+          $flags = @("--smoke-test")
+          if ($env:VAR_RAPIDOCR -eq "true") { $flags += "--smoke-rapidocr" }
+          if ($env:VAR_PYTORCH -ne "none") { $flags += "--smoke-vlm" }
+          $proc = Start-Process -FilePath $exe -ArgumentList $flags -PassThru
+          if (-not $proc.WaitForExit(180000)) { $proc.Kill(); throw "Smoke test timed out" }
+          if ($proc.ExitCode -ne 0) { throw "Smoke test failed: $($proc.ExitCode)" }
+
       - name: Build Windows MSI installer (WiX Toolset v3.14)
         if: matrix.build_msi == true
         shell: pwsh
@@ -754,8 +788,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [prepare, build]
-    if: always() && needs.prepare.outputs.do_release == 'true' && !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    needs: [prepare, test, build]
+    if: always() && needs.prepare.result == 'success' && needs.test.result == 'success' && needs.prepare.outputs.do_release == 'true' && !cancelled() && (needs.build.result == 'success' || (needs.prepare.outputs.has_builds == 'false' && needs.build.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -927,7 +961,7 @@ jobs:
           pkg_ver = m.group(1) if m else ""
           ftag = os.environ.get("FILE_TAG", "")
           if pkg_ver and ftag and f"v{pkg_ver}" != ftag:
-              print(f"::warning::Package __version__ ('{pkg_ver}') does not match release file_tag ('{ftag}'). Update src/snipstax/__init__.py if publishing a new PyPI version.")
+              raise SystemExit(f"Package __version__ ('{pkg_ver}') does not match release file_tag ('{ftag}').")
           PY
           python -m pip install --upgrade pip build
           python -m build --outdir pypi-dist
@@ -936,4 +970,3 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: pypi-dist/
-          skip-existing: true

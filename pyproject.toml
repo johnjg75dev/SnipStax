@@ -36,6 +36,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+test = ["pytest>=7"]
 rapidocr = [
     "rapidocr>=2.0.0",
     "onnxruntime>=1.18.0",

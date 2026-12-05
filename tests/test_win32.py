@@ -141,3 +141,91 @@ def test_make_tk_window_noactivate(tk_root):
     make_tk_window_noactivate(win)
     win.destroy()
     assert True
+
+def test_clipboard_unicode_text_roundtrip():
+    from snipstax.win32 import get_clipboard_text, set_clipboard_text
+    value = "multimodal stack\r\nUnicode 😀"
+    set_clipboard_text(value)
+    assert get_clipboard_text() == value
+
+
+def test_history_paste_restores_focus_and_injects_keys(monkeypatch):
+    from types import SimpleNamespace
+    import snipstax.win32 as win32
+    state = {"focus": 5, "calls": [], "clipboard": None}
+    def set_focus(hwnd): state["focus"] = hwnd; return 1
+    def send_input(count, values, size):
+        state["calls"].append([(values[i].ki.wVk, values[i].ki.dwFlags) for i in range(count)])
+        return count
+    monkeypatch.setattr(win32, "user32", SimpleNamespace(IsWindow=lambda h: True, GetForegroundWindow=lambda: state["focus"], SetForegroundWindow=set_focus, SendInput=send_input))
+    monkeypatch.setattr(win32, "is_vk_down", lambda vk: False)
+    monkeypatch.setattr(win32, "set_clipboard_text", lambda text: state.update(clipboard=text))
+    monkeypatch.setattr(win32, "focused_child", lambda hwnd: 43)
+    win32.paste_text_to_window((42, 43), "copied")
+    assert state["focus"] == 42 and state["clipboard"] == "copied"
+    assert state["calls"] == [[(0x11, 0), (0x56, 0), (0x56, 2), (0x11, 2)]]
+
+
+def test_history_paste_refuses_wrong_focus(monkeypatch):
+    from types import SimpleNamespace
+    import snipstax.win32 as win32
+    monkeypatch.setattr(win32, "user32", SimpleNamespace(IsWindow=lambda h: True, GetForegroundWindow=lambda: 5, SetForegroundWindow=lambda h: False))
+    monkeypatch.setattr(win32, "is_vk_down", lambda vk: False)
+    copied = []
+    monkeypatch.setattr(win32, "set_clipboard_text", copied.append)
+    with pytest.raises(RuntimeError, match="restore"):
+        win32.paste_text_to_window((42, 43), "secret")
+    assert copied == []
+
+
+def test_history_partial_send_releases_ctrl(monkeypatch):
+    from types import SimpleNamespace
+    import snipstax.win32 as win32
+    calls = []
+    def send(count, inputs, size):
+        calls.append([(inputs[i].ki.wVk, inputs[i].ki.dwFlags) for i in range(count)])
+        return 1
+    monkeypatch.setattr(win32, "user32", SimpleNamespace(IsWindow=lambda h: True, GetForegroundWindow=lambda: 42, SetForegroundWindow=lambda h: True, SendInput=send))
+    monkeypatch.setattr(win32, "is_vk_down", lambda vk: False)
+    monkeypatch.setattr(win32, "set_clipboard_text", lambda value: None)
+    monkeypatch.setattr(win32, "focused_child", lambda hwnd: 43)
+    with pytest.raises(RuntimeError, match="paste keys"):
+        win32.paste_text_to_window((42, 43), "text")
+    assert calls[-1] == [(0x11, 2)]
+
+
+def test_clipboard_history_listener_receives_copy():
+    import threading
+    from snipstax.clipboard_monitor import ClipboardMonitor
+    from snipstax.win32 import set_clipboard_text
+    seen = []
+    received = threading.Event()
+    class History:
+        enabled = True
+        def record(self, text):
+            seen.append(text)
+            if text == "history-listener-test":
+                received.set()
+    monitor = ClipboardMonitor(History())
+    monitor.start()
+    try:
+        assert monitor._ready.wait(5) and monitor._hwnd
+        set_clipboard_text("history-listener-test")
+        assert received.wait(5)
+        assert "history-listener-test" in seen
+    finally:
+        monitor.stop()
+    assert monitor._hwnd is None
+
+
+def test_history_paste_refuses_changed_child_focus(monkeypatch):
+    from types import SimpleNamespace
+    import snipstax.win32 as win32
+    monkeypatch.setattr(win32, "user32", SimpleNamespace(IsWindow=lambda h: True, GetForegroundWindow=lambda: 42))
+    monkeypatch.setattr(win32, "is_vk_down", lambda vk: False)
+    monkeypatch.setattr(win32, "focused_child", lambda hwnd: 99)
+    copied = []
+    monkeypatch.setattr(win32, "set_clipboard_text", copied.append)
+    with pytest.raises(RuntimeError, match="field"):
+        win32.paste_text_to_window((42, 43), "secret")
+    assert copied == []

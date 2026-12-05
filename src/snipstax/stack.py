@@ -15,7 +15,7 @@ from snipstax.capture import make_timestamped_filename, save_image_to_path
 from snipstax.config import SettingsManager
 from snipstax.deps import Image
 from snipstax.logutil import log
-from snipstax.win32 import clear_clipboard, get_clipboard_seq, set_clipboard_image
+from snipstax.win32 import clear_clipboard, get_clipboard_seq, set_clipboard_image, set_clipboard_text
 # ==============================================================================
 # 9. VIRTUAL STACK ENGINE (LIFO / FIFO, SESSION FOLDERS, REWIND, CLIPBOARD SYNC)
 # ==============================================================================
@@ -23,12 +23,17 @@ from snipstax.win32 import clear_clipboard, get_clipboard_seq, set_clipboard_ima
 @dataclass
 class StackItem:
     item_id: int
-    image: Image.Image
+    image: Optional[Image.Image]
     captured_at: str
     source_mode: str
     title: str
     saved_path: Optional[Path] = None
     status: str = "active"  # active | popped
+    text: Optional[str] = None
+
+    @property
+    def kind(self) -> str:
+        return "text" if self.text is not None else "image"
 
 
 class VirtualStackManager:
@@ -50,6 +55,11 @@ class VirtualStackManager:
         self.expected_clip_seq: Optional[int] = None
         self._next_id = 1
         self._paste_pending = False
+        self._pending_token = None
+
+    def _invalidate_pending_paste(self) -> None:
+        self._paste_pending = False
+        self._pending_token = None
 
     def _current_top_index(self, cfg: Dict[str, Any]) -> Optional[int]:
         if not self.active_indices:
@@ -70,9 +80,42 @@ class VirtualStackManager:
         else:
             self.active_indices.insert(0, idx)
 
+    def _sync_item(self, item: StackItem) -> int:
+        if item.text is not None:
+            return set_clipboard_text(item.text)
+        if item.image is None:
+            raise ValueError("Stack item has no image or text")
+        return set_clipboard_image(item.image)
+
+    def _save_item(self, item: StackItem, cfg: Dict[str, Any]) -> Path:
+        assert self.session_dir is not None
+        fmt = cfg.get("image_format", "PNG")
+        fname = make_timestamped_filename(item.source_mode, fmt=fmt, seq=item.item_id)
+        if item.text is not None:
+            target = (self.session_dir / fname).with_suffix(".txt")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(item.text, encoding="utf-8", newline="")
+            return target
+        assert item.image is not None
+        return save_image_to_path(item.image, self.session_dir / fname, fmt=fmt,
+                                  jpeg_quality=cfg.get("jpeg_quality", 95))
+
     def push_capture(self, image: Image.Image, source_mode: str, title: str = "") -> StackItem:
+        return self._push(image=image, text=None, source_mode=source_mode, title=title)
+
+    def push_text(self, text: str, source_mode: str = "Text", title: str = "") -> StackItem:
+        if not self.settings_mgr.get().get("multimodal_stack", False):
+            raise ValueError("Enable multimodal stack in Settings before adding text.")
+        if not isinstance(text, str) or not text or "\0" in text:
+            raise ValueError("Stack text must be non-empty and cannot contain NUL characters.")
+        return self._push(image=None, text=text, source_mode=source_mode, title=title)
+
+    def _push(self, image: Optional[Image.Image], text: Optional[str], source_mode: str, title: str) -> StackItem:
         cfg = self.settings_mgr.get()
+        if text is not None and not cfg.get("multimodal_stack", False):
+            raise ValueError("Enable multimodal stack in Settings before adding text.")
         with self._lock:
+            self._invalidate_pending_paste()
             # Start a fresh session when pushing onto a depleted/empty stack
             if len(self.active_indices) == 0:
                 self.items.clear()
@@ -87,31 +130,22 @@ class VirtualStackManager:
 
             item_id = self._next_id
             self._next_id += 1
-            saved_path: Optional[Path] = None
-
+            item = StackItem(
+                item_id=item_id,
+                image=image,
+                text=text,
+                captured_at=datetime.now().strftime("%H:%M:%S"),
+                source_mode=source_mode,
+                title=title or source_mode,
+                status="active",
+            )
             if cfg.get("save_stack_session_to_folder", True):
                 if self.session_dir is None:
                     base_dir = Path(cfg["save_folder"]).expanduser()
                     folder_name = f"Session_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
                     self.session_dir = base_dir / folder_name
-                fmt = cfg.get("image_format", "PNG")
-                fname = make_timestamped_filename(source_mode, fmt=fmt, seq=item_id)
-                saved_path = save_image_to_path(
-                    image,
-                    self.session_dir / fname,
-                    fmt=fmt,
-                    jpeg_quality=cfg.get("jpeg_quality", 95),
-                )
+                item.saved_path = self._save_item(item, cfg)
 
-            item = StackItem(
-                item_id=item_id,
-                image=image,
-                captured_at=datetime.now().strftime("%H:%M:%S"),
-                source_mode=source_mode,
-                title=title or source_mode,
-                saved_path=saved_path,
-                status="active",
-            )
             idx = len(self.items)
             self.items.append(item)
             self.active_indices.append(idx)
@@ -119,17 +153,17 @@ class VirtualStackManager:
             # Put current top/front onto clipboard
             top_idx = self._current_top_index(cfg)
             if top_idx is not None:
-                self.expected_clip_seq = set_clipboard_image(self.items[top_idx].image)
+                self.expected_clip_seq = self._sync_item(self.items[top_idx])
 
             active_count = len(self.active_indices)
             order = cfg.get("stack_order", "LIFO")
 
         self._on_state_change()
         top_hint = "now on clipboard" if order == "LIFO" or active_count == 1 else "queued in stack"
-        folder_note = f"\nSaved to {self.session_dir.name}" if saved_path else ""
+        folder_note = f"\nSaved to {self.session_dir.name}" if item.saved_path else ""
         self._on_notify(
             f"Added to Stack (#{active_count})",
-            f"{source_mode} captured ({top_hint}).\nActive stack: {active_count}{folder_note}",
+            f"{source_mode} added ({top_hint}).\nActive stack: {active_count}{folder_note}",
         )
         return item
 
@@ -147,21 +181,27 @@ class VirtualStackManager:
             if self.expected_clip_seq is not None and current_seq != self.expected_clip_seq:
                 return
             self._paste_pending = True
+            token = (object(), self._current_top_index(cfg), self.expected_clip_seq)
+            self._pending_token = token
 
         delay_s = max(0.08, min(2.0, float(cfg.get("paste_pop_delay_ms", 250)) / 1000.0))
-        threading.Timer(delay_s, self._finalize_paste_pop).start()
+        threading.Timer(delay_s, lambda: self._finalize_paste_pop(token)).start()
 
-    def _finalize_paste_pop(self) -> None:
+    def _finalize_paste_pop(self, token=None) -> None:
         cfg = self.settings_mgr.get()
         msg_title = ""
         msg_body = ""
         try:
             with self._lock:
+                token = token or self._pending_token
+                if token is None or token is not self._pending_token:
+                    return
                 self._paste_pending = False
-                if not self.active_indices:
+                self._pending_token = None
+                if not self.active_indices or self._current_top_index(cfg) != token[1]:
                     return
                 current_seq = get_clipboard_seq()
-                if self.expected_clip_seq is not None and current_seq != self.expected_clip_seq:
+                if token[2] is None or current_seq != token[2] or self.expected_clip_seq != token[2]:
                     return
                 popped_idx = self._pop_top_index(cfg)
                 if popped_idx is None:
@@ -173,16 +213,16 @@ class VirtualStackManager:
                 if remaining > 0:
                     next_idx = self._current_top_index(cfg)
                     assert next_idx is not None
-                    self.expected_clip_seq = set_clipboard_image(self.items[next_idx].image)
+                    self.expected_clip_seq = self._sync_item(self.items[next_idx])
                     next_item = self.items[next_idx]
                     msg_title = f"Stack Popped -> {remaining} Remaining"
                     msg_body = f"Next loaded: #{next_item.item_id} ({next_item.source_mode})"
                 else:
                     if cfg.get("clear_clipboard_when_empty", True):
-                        clear_clipboard()
+                        clear_clipboard(self.expected_clip_seq)
                     self.expected_clip_seq = None
                     msg_title = "Stack Empty (0 Remaining)"
-                    msg_body = "All stack screenshots pasted! Use Rewind to restore if needed."
+                    msg_body = "All stack items pasted! Use Rewind to restore if needed."
         except Exception as exc:
             log(f"Error finalizing stack pop: {exc}")
             with self._lock:
@@ -197,8 +237,9 @@ class VirtualStackManager:
         """Manually pop the current top item without requiring Ctrl+V."""
         with self._lock:
             if not self.active_indices:
-                self._on_notify("Stack Empty", "No active screenshots in the stack.")
+                self._on_notify("Stack Empty", "No active items in the stack.")
                 return
+            self._invalidate_pending_paste()
             # Allow manual advance even if user overwrote clipboard temporarily
             cfg = self.settings_mgr.get()
             popped_idx = self._pop_top_index(cfg)
@@ -210,10 +251,11 @@ class VirtualStackManager:
             if remaining > 0:
                 next_idx = self._current_top_index(cfg)
                 assert next_idx is not None
-                self.expected_clip_seq = set_clipboard_image(self.items[next_idx].image)
+                self.expected_clip_seq = self._sync_item(self.items[next_idx])
             else:
                 if cfg.get("clear_clipboard_when_empty", True):
-                    clear_clipboard()
+                    if self.expected_clip_seq is not None:
+                        clear_clipboard(self.expected_clip_seq)
                 self.expected_clip_seq = None
 
         self._on_state_change()
@@ -223,7 +265,7 @@ class VirtualStackManager:
         )
 
     def rewind(self, steps: Optional[int] = None) -> int:
-        """Rewind up to `steps` popped screenshots back onto the active stack and clipboard."""
+        """Rewind up to `steps` popped items back onto the active stack and clipboard."""
         cfg = self.settings_mgr.get()
         if steps is None:
             steps = int(cfg.get("rewind_steps", 1))
@@ -231,6 +273,8 @@ class VirtualStackManager:
 
         restored = 0
         with self._lock:
+            if self.popped_history:
+                self._invalidate_pending_paste()
             while restored < steps and self.popped_history:
                 idx = self.popped_history.pop()
                 self.items[idx].status = "active"
@@ -240,14 +284,14 @@ class VirtualStackManager:
             if restored > 0:
                 top_idx = self._current_top_index(cfg)
                 if top_idx is not None:
-                    self.expected_clip_seq = set_clipboard_image(self.items[top_idx].image)
+                    self.expected_clip_seq = self._sync_item(self.items[top_idx])
             active_count = len(self.active_indices)
 
         self._on_state_change()
         if restored > 0:
             self._on_notify(
                 f"Rewound Stack (+{restored})",
-                f"Restored {restored} screenshot(s). Active stack: {active_count}",
+                f"Restored {restored} item(s). Active stack: {active_count}",
             )
         else:
             self._on_notify("Nothing to Rewind", "No popped screenshots in current session history.")
@@ -259,7 +303,8 @@ class VirtualStackManager:
             top_idx = self._current_top_index(cfg)
             if top_idx is None:
                 return False
-            self.expected_clip_seq = set_clipboard_image(self.items[top_idx].image)
+            self._invalidate_pending_paste()
+            self.expected_clip_seq = self._sync_item(self.items[top_idx])
             item = self.items[top_idx]
         self._on_notify("Clipboard Synced", f"Loaded #{item.item_id} ({item.source_mode}) back to clipboard.")
         return True
@@ -273,12 +318,9 @@ class VirtualStackManager:
                 base_dir = Path(cfg["save_folder"]).expanduser()
                 self.session_dir = base_dir / f"Session_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
             self.session_dir.mkdir(parents=True, exist_ok=True)
-            fmt = cfg.get("image_format", "PNG")
-            q = cfg.get("jpeg_quality", 95)
             for item in self.items:
                 if item.saved_path is None or not item.saved_path.exists():
-                    fname = make_timestamped_filename(item.source_mode, fmt=fmt, seq=item.item_id)
-                    item.saved_path = save_image_to_path(item.image, self.session_dir / fname, fmt=fmt, jpeg_quality=q)
+                    item.saved_path = self._save_item(item, cfg)
             out_dir = self.session_dir
         self._on_state_change()
         return out_dir
@@ -290,10 +332,12 @@ class VirtualStackManager:
             self.active_indices.clear()
             self.popped_history.clear()
             self.session_dir = None
+            expected = self.expected_clip_seq
             self.expected_clip_seq = None
             self._paste_pending = False
-        if cfg.get("clear_clipboard_when_empty", True):
-            clear_clipboard()
+            self._pending_token = None
+            if cfg.get("clear_clipboard_when_empty", True) and expected is not None:
+                clear_clipboard(expected)
         self._on_state_change()
         self._on_notify("Stack Cleared", "Virtual stack reset to 0.")
 

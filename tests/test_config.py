@@ -64,7 +64,7 @@ def test_cpu_model_needs_no_gpu_stack():
 def test_hotkey_definitions_structure():
     from snipstax.config import HOTKEY_DEFINITIONS
 
-    assert len(HOTKEY_DEFINITIONS) == 13
+    assert len(HOTKEY_DEFINITIONS) == 16
     for action_id, label, default in HOTKEY_DEFINITIONS:
         assert action_id and isinstance(action_id, str)
         assert label and isinstance(label, str)
@@ -250,3 +250,56 @@ def test_settings_manager_migrates_legacy_snipstaxocr(tmp_path, monkeypatch):
     assert mgr.get()["stack_order"] == "FIFO"
     assert mgr.get()["rewind_steps"] == 4
     assert new_path.exists()
+
+def test_atomic_save_preserves_previous_file_on_replace_failure(settings_mgr, monkeypatch):
+    import snipstax.config as config
+    settings_mgr.save()
+    before = settings_mgr.path.read_bytes()
+    settings_mgr.data["image_format"] = "JPEG"
+    def fail(*args):
+        raise OSError("replace failed")
+    monkeypatch.setattr(config.os, "replace", fail)
+    with pytest.raises(OSError):
+        settings_mgr.save()
+    assert settings_mgr.path.read_bytes() == before
+    assert not list(settings_mgr.path.parent.glob(".settings-*.tmp"))
+
+
+def test_corrupt_settings_are_backed_up(tmp_path):
+    from snipstax.config import SettingsManager
+    path = tmp_path / "settings.json"
+    path.write_text("{broken", encoding="utf-8")
+    mgr = SettingsManager(path)
+    mgr.save()
+    assert (tmp_path / "settings.json.corrupt").read_text(encoding="utf-8") == "{broken"
+
+
+def test_secret_protected_on_disk(settings_mgr, monkeypatch):
+    import snipstax.config as config
+    monkeypatch.setattr(config, "protect_secret", lambda s: "encrypted:" + s[::-1])
+    monkeypatch.setattr(config, "unprotect_secret", lambda s: s.removeprefix("encrypted:")[::-1])
+    settings_mgr.data["ocr"]["remote_api_key"] = "sensitive-key"
+    settings_mgr.save()
+    assert "sensitive-key" not in settings_mgr.path.read_text()
+    assert config.SettingsManager(settings_mgr.path).get()["ocr"]["remote_api_key"] == "sensitive-key"
+
+
+def test_secret_decryption_failure_does_not_replace_settings(tmp_path, monkeypatch):
+    import snipstax.config as config
+    path = tmp_path / "settings.json"
+    original = '{"ocr": {"remote_api_key_protected": "bad"}}'
+    path.write_text(original, encoding="utf-8")
+    def fail(value): raise ValueError("invalid key")
+    monkeypatch.setattr(config, "unprotect_secret", fail)
+    with pytest.raises(config.SecretLoadError):
+        config.SettingsManager(path)
+    assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows DPAPI")
+def test_windows_dpapi_roundtrip(settings_mgr):
+    from snipstax.config import SettingsManager
+    settings_mgr.data["ocr"]["remote_api_key"] = "real-dpapi-secret"
+    settings_mgr.save()
+    assert "real-dpapi-secret" not in settings_mgr.path.read_text(encoding="utf-8")
+    assert SettingsManager(settings_mgr.path).get()["ocr"]["remote_api_key"] == "real-dpapi-secret"

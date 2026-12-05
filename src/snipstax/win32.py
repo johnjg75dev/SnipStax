@@ -37,6 +37,8 @@ kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalUnlock.restype = ctypes.c_bool
 kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalFree.restype = wintypes.HGLOBAL
+kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.restype = ctypes.c_size_t
 
 user32.OpenClipboard.argtypes = [wintypes.HWND]
 user32.OpenClipboard.restype = wintypes.BOOL
@@ -46,6 +48,10 @@ user32.EmptyClipboard.argtypes = []
 user32.EmptyClipboard.restype = wintypes.BOOL
 user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
 user32.SetClipboardData.restype = wintypes.HANDLE
+user32.GetClipboardData.argtypes = [wintypes.UINT]
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
 user32.GetClipboardSequenceNumber.argtypes = []
 user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 
@@ -181,6 +187,39 @@ def set_clipboard_image(img: Image.Image) -> int:
     return get_clipboard_seq()
 
 
+def get_clipboard_text() -> str:
+    """Read Unicode clipboard text while holding the clipboard open.
+
+    Clipboard memory is owned by Windows; never free the returned handle.
+    """
+    with _CLIPBOARD_LOCK:
+        if not _open_clipboard_with_retry():
+            raise RuntimeError("Could not open Windows clipboard (locked by another app).")
+        try:
+            if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+                raise ValueError("The clipboard does not contain Unicode text.")
+            handle = user32.GetClipboardData(CF_UNICODETEXT)
+            if not handle:
+                raise RuntimeError("Could not read clipboard text.")
+            size = kernel32.GlobalSize(handle)
+            if size < 2 or size % 2:
+                raise ValueError("The clipboard text has an invalid size.")
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                raise RuntimeError("Could not lock clipboard text.")
+            try:
+                data = ctypes.string_at(ptr, size)
+            finally:
+                kernel32.GlobalUnlock(handle)
+            # Find the UTF-16 terminator only at code-unit boundaries.
+            end = next((i for i in range(0, len(data), 2) if data[i:i + 2] == b"\0\0"), None)
+            if end is None:
+                raise ValueError("The clipboard text is not terminated.")
+            return data[:end].decode("utf-16-le")
+        finally:
+            user32.CloseClipboard()
+
+
 def set_clipboard_text(text: str) -> int:
     """Write Unicode text directly to Windows Clipboard as CF_UNICODETEXT."""
     encoded = (text + "\0").encode("utf-16-le")
@@ -213,11 +252,12 @@ def set_clipboard_text(text: str) -> int:
     return get_clipboard_seq()
 
 
-def clear_clipboard() -> None:
+def clear_clipboard(expected_seq: Optional[int] = None) -> None:
     with _CLIPBOARD_LOCK:
         if _open_clipboard_with_retry():
             try:
-                user32.EmptyClipboard()
+                if expected_seq is None or get_clipboard_seq() == expected_seq:
+                    user32.EmptyClipboard()
             finally:
                 user32.CloseClipboard()
 
@@ -384,3 +424,89 @@ def _acquire_single_instance_mutex() -> Optional[int]:
         kernel32.CloseHandle(wintypes.HANDLE(handle))
         return None
     return int(handle)
+
+
+# ctypes INPUT layouts must include the entire native union on 64-bit Windows.
+class _MouseInput(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _KeyboardInput(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _HardwareInput(ctypes.Structure):
+    _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
+
+
+class _InputUnion(ctypes.Union):
+    _fields_ = [("mi", _MouseInput), ("ki", _KeyboardInput), ("hi", _HardwareInput)]
+
+
+class _Input(ctypes.Structure):
+    _anonymous_ = ("data",)
+    _fields_ = [("type", wintypes.DWORD), ("data", _InputUnion)]
+
+
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_Input), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+
+
+class _GUIThreadInfo(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+
+user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUIThreadInfo)]
+user32.GetGUIThreadInfo.restype = wintypes.BOOL
+
+
+def foreground_window() -> int:
+    return int(user32.GetForegroundWindow() or 0)
+
+
+def focused_child(hwnd: int) -> int:
+    thread_id = user32.GetWindowThreadProcessId(hwnd, None)
+    info = _GUIThreadInfo()
+    info.cbSize = ctypes.sizeof(info)
+    if not thread_id or not user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)):
+        return 0
+    return int(info.hwndFocus or 0)
+
+
+def foreground_target() -> Tuple[int, int]:
+    hwnd = foreground_window()
+    return hwnd, focused_child(hwnd) if hwnd else 0
+
+
+def paste_text_to_window(target: Tuple[int, int], text: str) -> None:
+    """Restore the original foreground window, then synthesize Ctrl+V.
+
+    Refuse to paste if Windows cannot restore the original window or if a
+    modifier remains physically held; never type into an unintended window.
+    """
+    hwnd, original_focus = target
+    if not hwnd or not original_focus or not user32.IsWindow(hwnd) or not user32.IsWindow(original_focus):
+        raise RuntimeError("The original window is no longer available; nothing was pasted.")
+    if any(is_vk_down(vk) for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
+        raise RuntimeError("Release Ctrl, Alt, Shift and Windows keys before selecting an item.")
+    if foreground_window() != hwnd and not user32.SetForegroundWindow(hwnd):
+        raise RuntimeError("Windows could not restore the original window; nothing was pasted.")
+    if foreground_window() != hwnd or focused_child(hwnd) != original_focus:
+        raise RuntimeError("The original field is no longer focused; nothing was pasted.")
+    set_clipboard_text(text)
+    if foreground_window() != hwnd or focused_child(hwnd) != original_focus:
+        raise RuntimeError("Focus changed before paste; the text was copied but not pasted.")
+    def key(vk: int, flags: int) -> _Input:
+        return _Input(type=1, data=_InputUnion(ki=_KeyboardInput(vk, 0, flags, 0, 0)))
+    inputs = (_Input * 4)(key(0x11, 0), key(0x56, 0), key(0x56, 2), key(0x11, 2))
+    if user32.SendInput(4, inputs, ctypes.sizeof(_Input)) != 4:
+        # A partial send may have pressed Ctrl without releasing it.
+        release = (_Input * 1)(key(0x11, 2))
+        user32.SendInput(1, release, ctypes.sizeof(_Input))
+        raise RuntimeError("Windows could not send the paste keys. The text is on the clipboard; paste manually.")

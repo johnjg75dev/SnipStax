@@ -171,6 +171,20 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 def main() -> None:
     global _SINGLE_INSTANCE_MUTEX
+    if "--llama-ocr-worker" in sys.argv:
+        from snipstax.llama_worker import main as worker_main
+        idx = sys.argv.index("--llama-ocr-worker")
+        sys.exit(worker_main(sys.argv[idx + 1], sys.argv[idx + 2]))
+    if "--smoke-test" in sys.argv:
+        # Import bundled backends without starting a tray, downloading models, or touching the clipboard.
+        if "--smoke-rapidocr" in sys.argv:
+            import rapidocr
+            import onnxruntime
+        if "--smoke-vlm" in sys.argv:
+            import torch
+            import torchvision
+            from transformers import AutoProcessor
+        return
     _setup_pythonw_stdio()
     _enable_dpi_awareness()
 
