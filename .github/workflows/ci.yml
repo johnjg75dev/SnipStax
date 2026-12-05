@@ -141,6 +141,8 @@ jobs:
           $cmd = @(
             "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--noconsole",
             "--name", "SnipStax-${{ matrix.id }}",
+            "--icon", "src/snipstax/assets/layers.ico",
+            "--add-data", "src/snipstax/assets/layers.ico;snipstax/assets",
             "--paths", "src",
             "--hidden-import", "pystray._win32",
             "--hidden-import", "pynput.keyboard._win32",

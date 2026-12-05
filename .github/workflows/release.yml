@@ -364,7 +364,7 @@ jobs:
             }
           }
 
-      - name: Generate icon & compile with PyInstaller
+      - name: Stage icon & compile with PyInstaller
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -379,24 +379,11 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path $workDir, $specDir, $distDir, $outDir | Out-Null
 
-          $env:CI_ICON_OUT = $iconFile
-          @'
-          import os
-          from PIL import Image, ImageDraw
-
-          size = 256
-          img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-          d = ImageDraw.Draw(img)
-          d.rounded_rectangle((16, 16, 240, 240), radius=52, fill=(15, 23, 42, 255), outline=(56, 189, 248, 255), width=12)
-          c = (56, 189, 248, 255)
-          d.line((56, 96, 56, 56, 96, 56), fill=c, width=16)
-          d.line((160, 56, 200, 56, 200, 96), fill=c, width=16)
-          d.line((56, 160, 56, 200, 96, 200), fill=c, width=16)
-          d.line((160, 200, 200, 200, 200, 160), fill=c, width=16)
-          d.rectangle((88, 88, 168, 168), outline=(248, 250, 252, 235), width=12)
-          img.save(os.environ["CI_ICON_OUT"], format="ICO", sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
-          '@ | & $py -
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Stage the committed app icon (src/snipstax/assets/layers.ico) as the EXE/MSI icon.
+          # Fails the release early if the asset is missing from the checkout.
+          $sourceIcon = Join-Path $root "src\snipstax\assets\layers.ico"
+          if (-not (Test-Path $sourceIcon)) { throw "Missing bundled app icon: $sourceIcon" }
+          Copy-Item $sourceIcon $iconFile -Force
 
           $argsList = @(
             "-m", "PyInstaller",
@@ -405,6 +392,7 @@ jobs:
             "--noconsole",
             "--name", "SnipStax",
             "--icon", $iconFile,
+            "--add-data", "$iconFile;snipstax/assets",
             "--distpath", $distDir,
             "--workpath", $workDir,
             "--specpath", $specDir,
