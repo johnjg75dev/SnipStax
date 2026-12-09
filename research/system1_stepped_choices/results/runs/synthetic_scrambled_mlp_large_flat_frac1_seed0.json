@@ -1,0 +1,106 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "scrambled",
+    "arch": "mlp",
+    "size": "large",
+    "strategy": "flat",
+    "data_frac": 1.0,
+    "seed": 0,
+    "max_len": 24
+  },
+  "test_acc": 0.6559,
+  "test_macro_f1": 0.6486,
+  "test_ece": 0.1485,
+  "mean_conf": 0.8042,
+  "best_val_acc": 0.6595,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 1.789208048582077,
+      "val_acc": 0.591
+    },
+    {
+      "step": 200,
+      "train_loss": 0.8894449400901795,
+      "val_acc": 0.6378
+    },
+    {
+      "step": 300,
+      "train_loss": 0.7544613188505173,
+      "val_acc": 0.6482
+    },
+    {
+      "step": 400,
+      "train_loss": 0.7013601717352868,
+      "val_acc": 0.6508
+    },
+    {
+      "step": 500,
+      "train_loss": 0.6612749046087265,
+      "val_acc": 0.6518
+    },
+    {
+      "step": 600,
+      "train_loss": 0.6341800710558891,
+      "val_acc": 0.6565
+    },
+    {
+      "step": 700,
+      "train_loss": 0.60619454652071,
+      "val_acc": 0.6595
+    },
+    {
+      "step": 800,
+      "train_loss": 0.5976934295892715,
+      "val_acc": 0.6565
+    },
+    {
+      "step": 900,
+      "train_loss": 0.5440861746668816,
+      "val_acc": 0.6545
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.529910030066967,
+      "val_acc": 0.6538
+    },
+    {
+      "step": 1100,
+      "train_loss": 0.5207514557242393,
+      "val_acc": 0.6542
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.5071152704954147,
+      "val_acc": 0.6482
+    },
+    {
+      "step": 1300,
+      "train_loss": 0.48075033083558083,
+      "val_acc": 0.641
+    },
+    {
+      "step": 1400,
+      "train_loss": 0.4586101956665516,
+      "val_acc": 0.6488
+    },
+    {
+      "step": 1500,
+      "train_loss": 0.4412702219188213,
+      "val_acc": 0.6455
+    }
+  ],
+  "steps_run": 1500,
+  "train_time_s": 15.3,
+  "steps_to_95pct_best": 200,
+  "chance": 0.0385,
+  "n_params": 1377306,
+  "head_params": 26650,
+  "options_per_question": [
+    26
+  ],
+  "n_questions": 1,
+  "latency_ms_example_b1": 0.2871,
+  "latency_ms_example_b64": 0.0234
+}

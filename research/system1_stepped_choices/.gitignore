@@ -1,0 +1,3 @@
+# downloaded / generated datasets (regenerable via synthetic_data.py / prepare_ewt.py)
+datasets/
+# nothing else excluded: results/, figures/ and code are committed on purpose

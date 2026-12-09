@@ -1,0 +1,231 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "aligned",
+    "arch": "transformer",
+    "size": "large",
+    "strategy": "binary",
+    "data_frac": 1.0,
+    "seed": 0,
+    "max_len": 24
+  },
+  "test_acc": 0.996,
+  "test_macro_f1": 0.9959,
+  "test_ece": 0.0035,
+  "mean_conf": 0.9925,
+  "best_val_acc": 0.9955,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 0.22570592448115348,
+      "val_acc": 0.0568
+    },
+    {
+      "step": 200,
+      "train_loss": 0.16342637822031975,
+      "val_acc": 0.0415
+    },
+    {
+      "step": 300,
+      "train_loss": 0.1341031727194786,
+      "val_acc": 0.7385
+    },
+    {
+      "step": 400,
+      "train_loss": 0.04492860365658999,
+      "val_acc": 0.884
+    },
+    {
+      "step": 500,
+      "train_loss": 0.023542340984568,
+      "val_acc": 0.9213
+    },
+    {
+      "step": 600,
+      "train_loss": 0.014523523980751634,
+      "val_acc": 0.9397
+    },
+    {
+      "step": 700,
+      "train_loss": 0.011738922977820039,
+      "val_acc": 0.9465
+    },
+    {
+      "step": 800,
+      "train_loss": 0.008887476590462028,
+      "val_acc": 0.9533
+    },
+    {
+      "step": 900,
+      "train_loss": 0.007362008353229612,
+      "val_acc": 0.9597
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.004685562001541257,
+      "val_acc": 0.9768
+    },
+    {
+      "step": 1100,
+      "train_loss": 0.003786603072658181,
+      "val_acc": 0.9745
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.006262278349604458,
+      "val_acc": 0.9712
+    },
+    {
+      "step": 1300,
+      "train_loss": 0.004321978974621743,
+      "val_acc": 0.981
+    },
+    {
+      "step": 1400,
+      "train_loss": 0.0035830890701618046,
+      "val_acc": 0.9838
+    },
+    {
+      "step": 1500,
+      "train_loss": 0.0034990379569353534,
+      "val_acc": 0.983
+    },
+    {
+      "step": 1600,
+      "train_loss": 0.0015380212999298237,
+      "val_acc": 0.9838
+    },
+    {
+      "step": 1700,
+      "train_loss": 0.003522003961261362,
+      "val_acc": 0.9755
+    },
+    {
+      "step": 1800,
+      "train_loss": 0.0030086559185292573,
+      "val_acc": 0.9872
+    },
+    {
+      "step": 1900,
+      "train_loss": 0.0030184069523238577,
+      "val_acc": 0.9875
+    },
+    {
+      "step": 2000,
+      "train_loss": 0.0025162135559367014,
+      "val_acc": 0.985
+    },
+    {
+      "step": 2100,
+      "train_loss": 0.003955866265459918,
+      "val_acc": 0.971
+    },
+    {
+      "step": 2200,
+      "train_loss": 0.003991358686471358,
+      "val_acc": 0.9885
+    },
+    {
+      "step": 2300,
+      "train_loss": 0.0013659377177827991,
+      "val_acc": 0.99
+    },
+    {
+      "step": 2400,
+      "train_loss": 0.0015852151994477026,
+      "val_acc": 0.9918
+    },
+    {
+      "step": 2500,
+      "train_loss": 0.0013003206429129932,
+      "val_acc": 0.989
+    },
+    {
+      "step": 2600,
+      "train_loss": 0.002122784678504104,
+      "val_acc": 0.9912
+    },
+    {
+      "step": 2700,
+      "train_loss": 0.002039658408612013,
+      "val_acc": 0.9955
+    },
+    {
+      "step": 2800,
+      "train_loss": 0.0015546356394770555,
+      "val_acc": 0.9908
+    },
+    {
+      "step": 2900,
+      "train_loss": 0.0013819344286457634,
+      "val_acc": 0.9912
+    },
+    {
+      "step": 3000,
+      "train_loss": 0.002067401629319647,
+      "val_acc": 0.9868
+    },
+    {
+      "step": 3100,
+      "train_loss": 0.0013172698895505164,
+      "val_acc": 0.9892
+    },
+    {
+      "step": 3200,
+      "train_loss": 0.0010153220369829795,
+      "val_acc": 0.9925
+    },
+    {
+      "step": 3300,
+      "train_loss": 0.0005703395697491942,
+      "val_acc": 0.995
+    },
+    {
+      "step": 3400,
+      "train_loss": 0.00045598818054713773,
+      "val_acc": 0.9952
+    },
+    {
+      "step": 3500,
+      "train_loss": 0.001714435427711578,
+      "val_acc": 0.9835
+    }
+  ],
+  "steps_run": 3500,
+  "train_time_s": 607.8,
+  "steps_to_95pct_best": 700,
+  "chance": 0.0385,
+  "n_params": 1817882,
+  "head_params": 5018,
+  "options_per_question": [
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2
+  ],
+  "n_questions": 26,
+  "latency_ms_example_b1": 3.5245,
+  "latency_ms_example_b64": 0.7206
+}

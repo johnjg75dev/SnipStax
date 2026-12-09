@@ -1,0 +1,116 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "aligned",
+    "arch": "mlp",
+    "size": "med",
+    "strategy": "flat",
+    "data_frac": 1.0,
+    "seed": 2,
+    "max_len": 24
+  },
+  "test_acc": 0.6575,
+  "test_macro_f1": 0.6521,
+  "test_ece": 0.1257,
+  "mean_conf": 0.7832,
+  "best_val_acc": 0.663,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 2.116987627148628,
+      "val_acc": 0.6048
+    },
+    {
+      "step": 200,
+      "train_loss": 0.9039731132984161,
+      "val_acc": 0.6412
+    },
+    {
+      "step": 300,
+      "train_loss": 0.7347030210494995,
+      "val_acc": 0.6422
+    },
+    {
+      "step": 400,
+      "train_loss": 0.6802124089002609,
+      "val_acc": 0.6528
+    },
+    {
+      "step": 500,
+      "train_loss": 0.6023614087700844,
+      "val_acc": 0.66
+    },
+    {
+      "step": 600,
+      "train_loss": 0.6113550847768784,
+      "val_acc": 0.6492
+    },
+    {
+      "step": 700,
+      "train_loss": 0.5838048246502876,
+      "val_acc": 0.6512
+    },
+    {
+      "step": 800,
+      "train_loss": 0.5691969397664071,
+      "val_acc": 0.6595
+    },
+    {
+      "step": 900,
+      "train_loss": 0.5666192862391471,
+      "val_acc": 0.663
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.5467222312092781,
+      "val_acc": 0.6502
+    },
+    {
+      "step": 1100,
+      "train_loss": 0.5130255427956582,
+      "val_acc": 0.6583
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.5065526705980301,
+      "val_acc": 0.6558
+    },
+    {
+      "step": 1300,
+      "train_loss": 0.459582499563694,
+      "val_acc": 0.6538
+    },
+    {
+      "step": 1400,
+      "train_loss": 0.4452208454906941,
+      "val_acc": 0.6518
+    },
+    {
+      "step": 1500,
+      "train_loss": 0.4327016857266426,
+      "val_acc": 0.649
+    },
+    {
+      "step": 1600,
+      "train_loss": 0.42746344178915024,
+      "val_acc": 0.6528
+    },
+    {
+      "step": 1700,
+      "train_loss": 0.3985586692392826,
+      "val_acc": 0.6445
+    }
+  ],
+  "steps_run": 1700,
+  "train_time_s": 7.2,
+  "steps_to_95pct_best": 200,
+  "chance": 0.0385,
+  "n_params": 360986,
+  "head_params": 13338,
+  "options_per_question": [
+    26
+  ],
+  "n_questions": 1,
+  "latency_ms_example_b1": 0.1728,
+  "latency_ms_example_b64": 0.0098
+}

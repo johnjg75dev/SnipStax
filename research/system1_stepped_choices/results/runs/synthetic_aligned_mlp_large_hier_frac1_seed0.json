@@ -1,0 +1,108 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "aligned",
+    "arch": "mlp",
+    "size": "large",
+    "strategy": "hier",
+    "data_frac": 1.0,
+    "seed": 0,
+    "max_len": 24
+  },
+  "test_acc": 0.668,
+  "test_macro_f1": 0.6618,
+  "test_ece": 0.1095,
+  "mean_conf": 0.7775,
+  "best_val_acc": 0.663,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 1.6833479475975037,
+      "val_acc": 0.5933
+    },
+    {
+      "step": 200,
+      "train_loss": 0.8439047986268997,
+      "val_acc": 0.6308
+    },
+    {
+      "step": 300,
+      "train_loss": 0.7260239726305008,
+      "val_acc": 0.6438
+    },
+    {
+      "step": 400,
+      "train_loss": 0.6682736223936081,
+      "val_acc": 0.6442
+    },
+    {
+      "step": 500,
+      "train_loss": 0.6371041846275329,
+      "val_acc": 0.6528
+    },
+    {
+      "step": 600,
+      "train_loss": 0.6122069311141968,
+      "val_acc": 0.663
+    },
+    {
+      "step": 700,
+      "train_loss": 0.5981388625502586,
+      "val_acc": 0.6593
+    },
+    {
+      "step": 800,
+      "train_loss": 0.5959831044077873,
+      "val_acc": 0.6603
+    },
+    {
+      "step": 900,
+      "train_loss": 0.5557045185565949,
+      "val_acc": 0.6492
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.5380169394612312,
+      "val_acc": 0.643
+    },
+    {
+      "step": 1100,
+      "train_loss": 0.526091234087944,
+      "val_acc": 0.6525
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.5271436688303948,
+      "val_acc": 0.6522
+    },
+    {
+      "step": 1300,
+      "train_loss": 0.5012480798363685,
+      "val_acc": 0.6552
+    },
+    {
+      "step": 1400,
+      "train_loss": 0.47261195302009584,
+      "val_acc": 0.6438
+    }
+  ],
+  "steps_run": 1400,
+  "train_time_s": 21.3,
+  "steps_to_95pct_best": 200,
+  "chance": 0.0385,
+  "n_params": 1362956,
+  "head_params": 12300,
+  "stage1_group_acc": 0.7917,
+  "stage2_pos_acc": 0.8391,
+  "test_acc_soft_decode": 0.6686,
+  "err_rate_group_right": 0.1563,
+  "err_rate_group_wrong": 1.0,
+  "pct_errors_from_group": 0.6273,
+  "options_per_question": [
+    9,
+    "2..3"
+  ],
+  "n_questions": 2,
+  "latency_ms_example_b1": 0.3044,
+  "latency_ms_example_b64": 0.0309
+}

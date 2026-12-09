@@ -1,0 +1,113 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "scrambled",
+    "arch": "mlp",
+    "size": "large",
+    "strategy": "hier",
+    "data_frac": 1.0,
+    "seed": 0,
+    "max_len": 24
+  },
+  "test_acc": 0.6146,
+  "test_macro_f1": 0.6091,
+  "test_ece": 0.0811,
+  "mean_conf": 0.6953,
+  "best_val_acc": 0.6142,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 2.4706362295150757,
+      "val_acc": 0.4565
+    },
+    {
+      "step": 200,
+      "train_loss": 1.4957276058197022,
+      "val_acc": 0.5687
+    },
+    {
+      "step": 300,
+      "train_loss": 1.225775271654129,
+      "val_acc": 0.5725
+    },
+    {
+      "step": 400,
+      "train_loss": 1.1292304188013076,
+      "val_acc": 0.6015
+    },
+    {
+      "step": 500,
+      "train_loss": 1.0746197766065597,
+      "val_acc": 0.6068
+    },
+    {
+      "step": 600,
+      "train_loss": 1.000380316376686,
+      "val_acc": 0.596
+    },
+    {
+      "step": 700,
+      "train_loss": 0.9849865239858627,
+      "val_acc": 0.6142
+    },
+    {
+      "step": 800,
+      "train_loss": 0.9452463847398758,
+      "val_acc": 0.6142
+    },
+    {
+      "step": 900,
+      "train_loss": 0.8975985264778137,
+      "val_acc": 0.6022
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.8850902104377747,
+      "val_acc": 0.6072
+    },
+    {
+      "step": 1100,
+      "train_loss": 0.861161727309227,
+      "val_acc": 0.6092
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.8406097710132598,
+      "val_acc": 0.6068
+    },
+    {
+      "step": 1300,
+      "train_loss": 0.7877883762121201,
+      "val_acc": 0.6005
+    },
+    {
+      "step": 1400,
+      "train_loss": 0.7839837026596069,
+      "val_acc": 0.5913
+    },
+    {
+      "step": 1500,
+      "train_loss": 0.7551579648256301,
+      "val_acc": 0.606
+    }
+  ],
+  "steps_run": 1500,
+  "train_time_s": 19.7,
+  "steps_to_95pct_best": 400,
+  "chance": 0.0385,
+  "n_params": 1362956,
+  "head_params": 12300,
+  "stage1_group_acc": 0.6906,
+  "stage2_pos_acc": 0.7696,
+  "test_acc_soft_decode": 0.6144,
+  "err_rate_group_right": 0.11,
+  "err_rate_group_wrong": 1.0,
+  "pct_errors_from_group": 0.8028,
+  "options_per_question": [
+    9,
+    "2..3"
+  ],
+  "n_questions": 2,
+  "latency_ms_example_b1": 0.3155,
+  "latency_ms_example_b64": 0.0256
+}

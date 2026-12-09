@@ -1,0 +1,206 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "aligned",
+    "arch": "transformer",
+    "size": "small",
+    "strategy": "flat",
+    "data_frac": 1.0,
+    "seed": 0,
+    "max_len": 24
+  },
+  "test_acc": 0.9866,
+  "test_macro_f1": 0.987,
+  "test_ece": 0.0027,
+  "mean_conf": 0.989,
+  "best_val_acc": 0.9875,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 3.1167150640487673,
+      "val_acc": 0.2452
+    },
+    {
+      "step": 200,
+      "train_loss": 1.7345075464248658,
+      "val_acc": 0.6777
+    },
+    {
+      "step": 300,
+      "train_loss": 0.7439833730459213,
+      "val_acc": 0.7735
+    },
+    {
+      "step": 400,
+      "train_loss": 0.5020953598618507,
+      "val_acc": 0.85
+    },
+    {
+      "step": 500,
+      "train_loss": 0.33296873077750205,
+      "val_acc": 0.8738
+    },
+    {
+      "step": 600,
+      "train_loss": 0.26349976286292076,
+      "val_acc": 0.9085
+    },
+    {
+      "step": 700,
+      "train_loss": 0.19724567830562592,
+      "val_acc": 0.9012
+    },
+    {
+      "step": 800,
+      "train_loss": 0.1773495604097843,
+      "val_acc": 0.9217
+    },
+    {
+      "step": 900,
+      "train_loss": 0.14203241255134344,
+      "val_acc": 0.9297
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.12011454805731774,
+      "val_acc": 0.9365
+    },
+    {
+      "step": 1100,
+      "train_loss": 0.09629504485055804,
+      "val_acc": 0.9453
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.09408687343820929,
+      "val_acc": 0.9535
+    },
+    {
+      "step": 1300,
+      "train_loss": 0.07482193490490317,
+      "val_acc": 0.9587
+    },
+    {
+      "step": 1400,
+      "train_loss": 0.06768797476775944,
+      "val_acc": 0.957
+    },
+    {
+      "step": 1500,
+      "train_loss": 0.057486373567953705,
+      "val_acc": 0.9725
+    },
+    {
+      "step": 1600,
+      "train_loss": 0.04445375733077526,
+      "val_acc": 0.9637
+    },
+    {
+      "step": 1700,
+      "train_loss": 0.04258076192811131,
+      "val_acc": 0.9695
+    },
+    {
+      "step": 1800,
+      "train_loss": 0.045136959883384405,
+      "val_acc": 0.9745
+    },
+    {
+      "step": 1900,
+      "train_loss": 0.040817973329685626,
+      "val_acc": 0.976
+    },
+    {
+      "step": 2000,
+      "train_loss": 0.028443066971376538,
+      "val_acc": 0.9745
+    },
+    {
+      "step": 2100,
+      "train_loss": 0.020637478188145906,
+      "val_acc": 0.982
+    },
+    {
+      "step": 2200,
+      "train_loss": 0.017390587613917888,
+      "val_acc": 0.9818
+    },
+    {
+      "step": 2300,
+      "train_loss": 0.018380296260584145,
+      "val_acc": 0.986
+    },
+    {
+      "step": 2400,
+      "train_loss": 0.015678195590153335,
+      "val_acc": 0.9862
+    },
+    {
+      "step": 2500,
+      "train_loss": 0.021490852176211776,
+      "val_acc": 0.9822
+    },
+    {
+      "step": 2600,
+      "train_loss": 0.016940039482433347,
+      "val_acc": 0.9742
+    },
+    {
+      "step": 2700,
+      "train_loss": 0.027578798450995236,
+      "val_acc": 0.9778
+    },
+    {
+      "step": 2800,
+      "train_loss": 0.012560175968101248,
+      "val_acc": 0.9835
+    },
+    {
+      "step": 2900,
+      "train_loss": 0.017280416383291596,
+      "val_acc": 0.9855
+    },
+    {
+      "step": 3000,
+      "train_loss": 0.01224104456603527,
+      "val_acc": 0.9875
+    },
+    {
+      "step": 3100,
+      "train_loss": 0.008832090192008764,
+      "val_acc": 0.9872
+    },
+    {
+      "step": 3200,
+      "train_loss": 0.011212643151520752,
+      "val_acc": 0.9845
+    },
+    {
+      "step": 3300,
+      "train_loss": 0.014699690034904052,
+      "val_acc": 0.979
+    },
+    {
+      "step": 3400,
+      "train_loss": 0.01346397602406796,
+      "val_acc": 0.9852
+    },
+    {
+      "step": 3500,
+      "train_loss": 0.013256925273162778,
+      "val_acc": 0.9858
+    }
+  ],
+  "steps_run": 3500,
+  "train_time_s": 97.4,
+  "steps_to_95pct_best": 1100,
+  "chance": 0.0385,
+  "n_params": 112794,
+  "head_params": 1690,
+  "options_per_question": [
+    26
+  ],
+  "n_questions": 1,
+  "latency_ms_example_b1": 1.1322,
+  "latency_ms_example_b64": 0.0897
+}

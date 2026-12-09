@@ -1,0 +1,81 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "aligned",
+    "arch": "transformer",
+    "size": "med",
+    "strategy": "flat",
+    "data_frac": 0.02,
+    "seed": 0,
+    "max_len": 24
+  },
+  "test_acc": 0.4695,
+  "test_macro_f1": 0.4521,
+  "test_ece": 0.2083,
+  "mean_conf": 0.6778,
+  "best_val_acc": 0.4652,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 2.021366052031517,
+      "val_acc": 0.4143
+    },
+    {
+      "step": 200,
+      "train_loss": 0.05213806570507586,
+      "val_acc": 0.4652
+    },
+    {
+      "step": 300,
+      "train_loss": 0.0063879545079544185,
+      "val_acc": 0.4645
+    },
+    {
+      "step": 400,
+      "train_loss": 0.003314570328220725,
+      "val_acc": 0.4612
+    },
+    {
+      "step": 500,
+      "train_loss": 0.0020966106373816727,
+      "val_acc": 0.461
+    },
+    {
+      "step": 600,
+      "train_loss": 0.0014677684765774758,
+      "val_acc": 0.4595
+    },
+    {
+      "step": 700,
+      "train_loss": 0.0011024654476204888,
+      "val_acc": 0.4582
+    },
+    {
+      "step": 800,
+      "train_loss": 0.0008528797404142096,
+      "val_acc": 0.4607
+    },
+    {
+      "step": 900,
+      "train_loss": 0.0006871902191778645,
+      "val_acc": 0.4592
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.0005640708983992226,
+      "val_acc": 0.4587
+    }
+  ],
+  "steps_run": 1000,
+  "train_time_s": 72.7,
+  "steps_to_95pct_best": 200,
+  "chance": 0.0385,
+  "n_params": 620442,
+  "head_params": 3354,
+  "options_per_question": [
+    26
+  ],
+  "n_questions": 1,
+  "latency_ms_example_b1": 2.0898,
+  "latency_ms_example_b64": 0.2554
+}

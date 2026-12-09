@@ -1,0 +1,101 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "aligned",
+    "arch": "mlp",
+    "size": "med",
+    "strategy": "flat",
+    "data_frac": 1.0,
+    "seed": 1,
+    "max_len": 24
+  },
+  "test_acc": 0.6695,
+  "test_macro_f1": 0.6648,
+  "test_ece": 0.1045,
+  "mean_conf": 0.774,
+  "best_val_acc": 0.6615,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 2.129492071866989,
+      "val_acc": 0.5917
+    },
+    {
+      "step": 200,
+      "train_loss": 0.9295387634634972,
+      "val_acc": 0.6338
+    },
+    {
+      "step": 300,
+      "train_loss": 0.7703898358345032,
+      "val_acc": 0.6555
+    },
+    {
+      "step": 400,
+      "train_loss": 0.6885225060582161,
+      "val_acc": 0.6528
+    },
+    {
+      "step": 500,
+      "train_loss": 0.6254966002702713,
+      "val_acc": 0.6613
+    },
+    {
+      "step": 600,
+      "train_loss": 0.6072514542937278,
+      "val_acc": 0.6615
+    },
+    {
+      "step": 700,
+      "train_loss": 0.5631784614920616,
+      "val_acc": 0.6535
+    },
+    {
+      "step": 800,
+      "train_loss": 0.5641693258285523,
+      "val_acc": 0.6603
+    },
+    {
+      "step": 900,
+      "train_loss": 0.5568797248601913,
+      "val_acc": 0.6593
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.5394388863444328,
+      "val_acc": 0.6567
+    },
+    {
+      "step": 1100,
+      "train_loss": 0.5299097228050232,
+      "val_acc": 0.6607
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.4956430345773697,
+      "val_acc": 0.6495
+    },
+    {
+      "step": 1300,
+      "train_loss": 0.4752182753384113,
+      "val_acc": 0.6505
+    },
+    {
+      "step": 1400,
+      "train_loss": 0.47504557728767394,
+      "val_acc": 0.6538
+    }
+  ],
+  "steps_run": 1400,
+  "train_time_s": 5.5,
+  "steps_to_95pct_best": 200,
+  "chance": 0.0385,
+  "n_params": 360986,
+  "head_params": 13338,
+  "options_per_question": [
+    26
+  ],
+  "n_questions": 1,
+  "latency_ms_example_b1": 0.1593,
+  "latency_ms_example_b64": 0.0091
+}

@@ -1,0 +1,116 @@
+{
+  "cfg": {
+    "dataset": "synthetic",
+    "regime": "scrambled",
+    "arch": "mlp",
+    "size": "large",
+    "strategy": "binary",
+    "data_frac": 1.0,
+    "seed": 0,
+    "max_len": 24
+  },
+  "test_acc": 0.667,
+  "test_macro_f1": 0.6615,
+  "test_ece": 0.0769,
+  "mean_conf": 0.7392,
+  "best_val_acc": 0.664,
+  "curve": [
+    {
+      "step": 100,
+      "train_loss": 0.20921156175434588,
+      "val_acc": 0.6085
+    },
+    {
+      "step": 200,
+      "train_loss": 0.06003892876207829,
+      "val_acc": 0.642
+    },
+    {
+      "step": 300,
+      "train_loss": 0.04926087073981762,
+      "val_acc": 0.66
+    },
+    {
+      "step": 400,
+      "train_loss": 0.04654956202954054,
+      "val_acc": 0.664
+    },
+    {
+      "step": 500,
+      "train_loss": 0.04438639987260103,
+      "val_acc": 0.653
+    },
+    {
+      "step": 600,
+      "train_loss": 0.042264196015894415,
+      "val_acc": 0.6485
+    },
+    {
+      "step": 700,
+      "train_loss": 0.04094130920246244,
+      "val_acc": 0.664
+    },
+    {
+      "step": 800,
+      "train_loss": 0.04009868742898107,
+      "val_acc": 0.6593
+    },
+    {
+      "step": 900,
+      "train_loss": 0.03867928067222238,
+      "val_acc": 0.662
+    },
+    {
+      "step": 1000,
+      "train_loss": 0.03760857719928026,
+      "val_acc": 0.6597
+    },
+    {
+      "step": 1100,
+      "train_loss": 0.035226408019661905,
+      "val_acc": 0.6593
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.034392870757728816,
+      "val_acc": 0.6522
+    }
+  ],
+  "steps_run": 1200,
+  "train_time_s": 14.7,
+  "steps_to_95pct_best": 200,
+  "chance": 0.0385,
+  "n_params": 1377306,
+  "head_params": 26650,
+  "options_per_question": [
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2
+  ],
+  "n_questions": 26,
+  "latency_ms_example_b1": 0.3046,
+  "latency_ms_example_b64": 0.0244
+}
