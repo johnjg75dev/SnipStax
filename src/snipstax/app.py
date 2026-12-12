@@ -26,9 +26,14 @@ from snipstax.capture import (
     make_timestamped_filename,
     save_image_to_path,
 )
-from snipstax.config import OCR_MODELS_BY_KEY, SettingsManager
+from snipstax.config import (
+    OCR_MODELS_BY_KEY,
+    SettingsManager,
+    get_active_ocr_choice,
+    get_drag_menu_ocr_choices,
+)
 from snipstax.deps import Image, pystray
-from snipstax.dialogs import OCRResultWindow, StackViewerWindow
+from snipstax.dialogs import OCRProgressDialog, OCRResultWindow, StackViewerWindow
 from snipstax.hotkeys import GlobalInputManager
 from snipstax.logutil import log
 from snipstax.ocr import OCREngine
@@ -310,12 +315,30 @@ class SnipStaxApp:
         cfg = self.settings_mgr.get()
         show_bar = bool(cfg.get("region_always_show_action_bar", False))
         stack_cnt = self.stack_mgr.snapshot_state()["active_count"]
+        ocr_cfg = cfg.get("ocr", {})
+        ocr_choices = get_drag_menu_ocr_choices(ocr_cfg)
+        active_ocr = get_active_ocr_choice(ocr_cfg)
 
         def _on_snip_done(cropped: Image.Image, chosen_mode: str) -> None:
+            ocr_override = getattr(self._active_overlay, "selected_ocr_override", None)
             self._active_overlay = None
             def _route():
                 try:
-                    self._route_captured_image(cropped, chosen_mode, "Region", f"{cropped.width}x{cropped.height}")
+                    if ocr_override is not None:
+                        self._route_captured_image(
+                            cropped,
+                            chosen_mode,
+                            "Region",
+                            f"{cropped.width}x{cropped.height}",
+                            ocr_override=ocr_override,
+                        )
+                    else:
+                        self._route_captured_image(
+                            cropped,
+                            chosen_mode,
+                            "Region",
+                            f"{cropped.width}x{cropped.height}",
+                        )
                 except Exception as exc:
                     log(f"Region capture failed: {traceback.format_exc()}")
                     self.notify(f"{APP_NAME} Error", str(exc))
@@ -330,9 +353,18 @@ class SnipStaxApp:
             on_complete=_on_snip_done,
             edit_after_capture=bool(cfg.get("region_edit_after_capture", False)),
             on_cancel=lambda: setattr(self, "_active_overlay", None),
+            ocr_choices=ocr_choices,
+            active_ocr_choice=active_ocr,
         )
 
-    def _route_captured_image(self, img: Image.Image, dest: str, source_mode: str, title: str) -> None:
+    def _route_captured_image(
+        self,
+        img: Image.Image,
+        dest: str,
+        source_mode: str,
+        title: str,
+        ocr_override: Optional[tuple[str, Optional[str]]] = None,
+    ) -> None:
         cfg = self.settings_mgr.get()
         fmt = cfg.get("image_format", "PNG")
         jq = int(cfg.get("jpeg_quality", 95))
@@ -356,29 +388,74 @@ class SnipStaxApp:
             self.notify("Screenshot Saved", f"{saved}")
 
         elif dest == "ocr":
-            self._start_ocr_flow(img)
+            ov_backend = ocr_override[0] if ocr_override else None
+            ov_key = ocr_override[1] if ocr_override else None
+            self._start_ocr_flow(img, override_backend=ov_backend, override_local_key=ov_key)
 
     # --- OCR Flow ---
-    def _start_ocr_flow(self, img: Image.Image) -> None:
+    def _start_ocr_flow(
+        self,
+        img: Image.Image,
+        override_backend: Optional[str] = None,
+        override_local_key: Optional[str] = None,
+    ) -> None:
         if self._ocr_busy:
             self.notify("OCR Busy", "Another OCR job is currently running. Please wait.")
             return
         self._ocr_busy = True
         cfg = self.settings_mgr.get()
         ocr_cfg = cfg["ocr"]
-        if ocr_cfg.get("backend", "local") == "llama_cpp":
+        eff_backend = override_backend or ocr_cfg.get("backend", "local")
+        eff_local_key = override_local_key or ocr_cfg.get("local_model_key", "rapidocr")
+        if eff_backend == "llama_cpp":
             model_hint = f"llama.cpp ({Path(ocr_cfg.get('llama_model_path', '')).name or 'GGUF'})"
-        elif ocr_cfg.get("backend", "local") == "remote":
+        elif eff_backend == "remote":
             model_hint = f"Remote ({ocr_cfg.get('remote_model', '')})"
         else:
-            m = OCR_MODELS_BY_KEY.get(ocr_cfg.get("local_model_key", "rapidocr"), OCR_MODELS_BY_KEY["rapidocr"])
+            m = OCR_MODELS_BY_KEY.get(eff_local_key, OCR_MODELS_BY_KEY["rapidocr"])
             model_hint = m["name"]
 
-        self.notify("Running OCR...", f"Model: {model_hint}\n(First run may download weights)")
+        progress_holder: Dict[str, Optional[OCRProgressDialog]] = {"dlg": None}
+        latest_state = {"status": "Initializing OCR...", "tokens": 0}
+        progress_closed = {"done": False}
+
+        def _open_progress() -> None:
+            if progress_closed["done"]:
+                return
+            try:
+                dlg = OCRProgressDialog(self.root, model_hint)
+                dlg.update_progress(latest_state["status"], latest_state["tokens"])
+                progress_holder["dlg"] = dlg
+            except Exception as exc:
+                log(f"Could not open OCR progress dialog: {exc}")
+
+        def _update_progress(status: str, tokens: int) -> None:
+            latest_state["status"] = status
+            latest_state["tokens"] = max(latest_state["tokens"], int(tokens))
+            def _apply() -> None:
+                dlg = progress_holder["dlg"]
+                if dlg is not None and not progress_closed["done"]:
+                    dlg.update_progress(latest_state["status"], latest_state["tokens"])
+            self.dispatch_ui(_apply)
+
+        def _close_progress() -> None:
+            progress_closed["done"] = True
+            dlg = progress_holder["dlg"]
+            progress_holder["dlg"] = None
+            if dlg is not None:
+                dlg.close()
+
+        self.dispatch_ui(_open_progress)
 
         def _worker():
             try:
-                text, label, dt = self.ocr_engine.run_ocr(img)
+                text, label, dt = self.ocr_engine.run_ocr(
+                    img,
+                    override_backend=override_backend,
+                    override_local_key=override_local_key,
+                    on_progress=_update_progress,
+                )
+                self.dispatch_ui(_close_progress)
                 copied = False
                 if ocr_cfg.get("copy_to_clipboard", True):
                     try:
@@ -407,12 +484,14 @@ class SnipStaxApp:
                         preview,
                     )
             except Exception as exc:
+                self.dispatch_ui(_close_progress)
                 log(f"OCR failed:\n{traceback.format_exc()}")
                 err_msg = str(exc)
                 self.dispatch_ui(
                     lambda e=err_msg: messagebox.showerror(f"{APP_NAME} - OCR Error", e)
                 )
             finally:
+                self.dispatch_ui(_close_progress)
                 self._ocr_busy = False
                 self._update_tray_appearance()
 

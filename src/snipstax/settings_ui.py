@@ -10,7 +10,14 @@ from typing import Callable, Dict, Optional, Tuple
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from snipstax.config import DEFAULT_SETTINGS, HOTKEY_DEFINITIONS, OCR_MODEL_REGISTRY, OCR_MODELS_BY_KEY, SettingsManager
+from snipstax.config import (
+    DEFAULT_SETTINGS,
+    HOTKEY_DEFINITIONS,
+    OCR_MODEL_REGISTRY,
+    OCR_MODELS_BY_KEY,
+    SettingsManager,
+    all_ocr_menu_choices,
+)
 from snipstax.deps import Image, ImageDraw, ImageFont
 from snipstax.hotkeys import GlobalInputManager, parse_hotkey_string
 from snipstax.ocr import OCREngine
@@ -130,6 +137,29 @@ class SettingsWindow:
         self.llama_projector_var = string(ocr.get("llama_projector_path", ""))
         self.llama_gpu_var = integer(ocr.get("llama_gpu_layers", 0))
         self.llama_context_var = integer(ocr.get("llama_context_size", 8192))
+        self.llama_keep_loaded_var = boolean(ocr.get("llama_keep_loaded", True))
+        self._llama_keep_alive_options = [
+            ("Indefinite (until unloaded or quit)", 0),
+            ("1 minute after last use", 60),
+            ("5 minutes after last use", 300),
+            ("15 minutes after last use", 900),
+            ("30 minutes after last use", 1800),
+            ("60 minutes after last use", 3600),
+        ]
+        self._keep_alive_label_to_sec = dict(self._llama_keep_alive_options)
+        self._keep_alive_sec_to_label = {sec: lbl for lbl, sec in self._llama_keep_alive_options}
+        saved_keep_s = int(ocr.get("llama_keep_alive_s", 0))
+        default_keep_lbl = self._keep_alive_sec_to_label.get(saved_keep_s)
+        if default_keep_lbl is None:
+            default_keep_lbl = f"{max(1, saved_keep_s)} seconds after last use"
+            self._keep_alive_label_to_sec[default_keep_lbl] = saved_keep_s
+        self.llama_keep_alive_var = string(default_keep_lbl)
+        saved_drag_models = set(ocr.get("drag_menu_models") or [])
+        all_drag_choices = all_ocr_menu_choices()
+        self.drag_menu_model_vars: Dict[str, tk.BooleanVar] = {
+            cid: boolean((not saved_drag_models) or (cid in saved_drag_models))
+            for cid, _lbl, _backend, _key in all_drag_choices
+        }
         self.rem_preset_var = string(ocr.get("remote_preset", "openai_compat"))
         self.rem_url_var = string(ocr.get("remote_url", ""))
         self.rem_key_var = string(ocr.get("remote_api_key", ""))
@@ -347,6 +377,12 @@ class SettingsWindow:
         self._build_local_ocr(self.local_group)
         self._build_llama_ocr(self.llama_group)
         self._build_remote_ocr(self.remote_group)
+        card = self._card(page, "Drag-menu OCR dropdown", "Choose which models appear in the OCR drop-up/down menu on the drag snip bar.")
+        grid = tk.Frame(card, bg=CARD)
+        grid.pack(fill="x", pady=2)
+        for idx, (cid, lbl, _backend, _key) in enumerate(all_ocr_menu_choices()):
+            cb = ttk.Checkbutton(grid, text=lbl, variable=self.drag_menu_model_vars[cid], style="SS.TCheckbutton")
+            cb.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 18), pady=3)
         card = self._card(page, "Output", "Control what happens after recognition.")
         self.prompt_entry = self._field(card, "Recognition prompt", self.ocr_prompt_var)
         self.max_tokens_spin = self._spin(card, "Maximum new tokens", self.ocr_max_tok_var, 64, 8192, 128)
@@ -377,7 +413,15 @@ class SettingsWindow:
             self._path_field(card, label, var, lambda v=var, d=is_dir: self._browse_llama_path(v, d))
         self._spin(card, "GPU layers  ·  0 = CPU, -1 = all", self.llama_gpu_var, -1, 999)
         self._spin(card, "Context tokens", self.llama_context_var, 1024, 131072, 1024)
-        self._label(card, "Runs locally in an isolated worker. The model reloads for each request.", color=MUTED).pack(anchor="w", pady=(6, 0))
+        self.llama_keep_loaded_check = self._check(card, "Keep llama.cpp model loaded after OCR", self.llama_keep_loaded_var)
+        self.llama_keep_alive_combo = self._field(
+            card,
+            "Keep loaded duration after last use",
+            self.llama_keep_alive_var,
+            values=list(self._keep_alive_label_to_sec),
+        )
+        ttk.Button(card, text="Unload llama.cpp model", style="SS.TButton", command=self._unload_ocr).pack(anchor="w", pady=(6, 0))
+        self._label(card, "Runs locally in an isolated worker process so native crashes never affect the tray app.", color=MUTED).pack(anchor="w", pady=(6, 0))
 
     def _build_remote_ocr(self, parent):
         card = self._card(parent, "Remote endpoint", "Images and prompts are sent to the configured provider.")
@@ -418,6 +462,7 @@ class SettingsWindow:
         self.history_enabled_var.trace_add("write", lambda *_: self._update_history_state())
         self.ocr_backend_var.trace_add("write", lambda *_: self._update_ocr_state())
         self.ocr_model_disp_var.trace_add("write", lambda *_: (self._update_model_info(), self._update_ocr_state()))
+        self.llama_keep_loaded_var.trace_add("write", lambda *_: self._update_ocr_state())
         self._update_general_state()
         self._update_stack_state()
         self._update_history_state()
@@ -458,6 +503,9 @@ class SettingsWindow:
         use_prompt = backend != "local" or key in ("custom_hf", "qwen3-vl-2b")
         self.prompt_entry.state(["!disabled"] if use_prompt else ["disabled"])
         self.max_tokens_spin.state(["!disabled"] if backend != "local" or key != "rapidocr" else ["disabled"])
+        if hasattr(self, "llama_keep_alive_combo"):
+            keep_llama = backend == "llama_cpp" and bool(self.llama_keep_loaded_var.get())
+            self.llama_keep_alive_combo.state(["!disabled"] if keep_llama else ["disabled"])
 
     def _update_model_info(self) -> None:
         key = self._model_display_map.get(self.ocr_model_disp_var.get(), "rapidocr")
@@ -668,6 +716,9 @@ class SettingsWindow:
             "clear_clipboard_when_empty": bool(self.clear_empty_var.get()), "rewind_steps": rewind,
             "hotkeys": retained_hotkeys,
         })
+        selected_drag_models = [cid for cid, var in self.drag_menu_model_vars.items() if var.get()]
+        if len(selected_drag_models) == len(self.drag_menu_model_vars):
+            selected_drag_models = []
         updated["ocr"].update({
             "backend": self.ocr_backend_var.get(),
             "local_model_key": self._model_display_map.get(self.ocr_model_disp_var.get(), "rapidocr"),
@@ -678,7 +729,11 @@ class SettingsWindow:
             "copy_to_clipboard": bool(self.ocr_copy_var.get()), "show_result_popup": bool(self.ocr_popup_var.get()),
             "llama_dll_folder": self.llama_dll_var.get().strip(), "llama_model_path": self.llama_model_var.get().strip(),
             "llama_projector_path": self.llama_projector_var.get().strip(), "llama_gpu_layers": gpu,
-            "llama_context_size": context, "remote_preset": self.rem_preset_var.get(),
+            "llama_context_size": context,
+            "llama_keep_loaded": bool(self.llama_keep_loaded_var.get()),
+            "llama_keep_alive_s": int(self._keep_alive_label_to_sec.get(self.llama_keep_alive_var.get(), 0)),
+            "drag_menu_models": selected_drag_models,
+            "remote_preset": self.rem_preset_var.get(),
             "remote_url": self.rem_url_var.get().strip(), "remote_api_key": self.rem_key_var.get().strip(),
             "allow_insecure_remote": bool(self.allow_insecure_var.get()), "remote_model": self.rem_model_var.get().strip(),
         })

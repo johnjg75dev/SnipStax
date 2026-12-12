@@ -172,8 +172,10 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 def main() -> None:
     global _SINGLE_INSTANCE_MUTEX
     if "--llama-ocr-worker" in sys.argv:
-        from snipstax.llama_worker import main as worker_main
+        from snipstax.llama_worker import main as worker_main, serve as worker_serve
         idx = sys.argv.index("--llama-ocr-worker")
+        if idx + 1 < len(sys.argv) and sys.argv[idx + 1] == "--serve":
+            sys.exit(worker_serve())
         sys.exit(worker_main(sys.argv[idx + 1], sys.argv[idx + 2]))
     if "--smoke-test" in sys.argv:
         # Import bundled backends without starting a tray, downloading models, or touching

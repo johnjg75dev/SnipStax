@@ -110,6 +110,51 @@ OCR_MODEL_REGISTRY: List[Dict[str, str]] = [
 
 OCR_MODELS_BY_KEY = {m["key"]: m for m in OCR_MODEL_REGISTRY}
 
+
+def all_ocr_menu_choices() -> List[Tuple[str, str, str, Optional[str]]]:
+    """Return all selectable OCR entries as (choice_id, label, backend, local_key)."""
+    items: List[Tuple[str, str, str, Optional[str]]] = [
+        (f"local:{m['key']}", m["name"], "local", m["key"])
+        for m in OCR_MODEL_REGISTRY
+        if m["key"] != "custom_hf"
+    ]
+    items.append(("local:custom_hf", "Custom HF Model", "local", "custom_hf"))
+    items.append(("llama_cpp", "llama.cpp GGUF", "llama_cpp", None))
+    items.append(("remote", "Remote Endpoint", "remote", None))
+    return items
+
+
+def get_active_ocr_choice(ocr_cfg: Dict[str, Any]) -> Tuple[str, str, Optional[str]]:
+    """Return (label, backend, local_key) for the currently configured OCR backend/model."""
+    backend = ocr_cfg.get("backend", "local")
+    if backend == "llama_cpp":
+        return ("llama.cpp GGUF", "llama_cpp", None)
+    if backend == "remote":
+        return ("Remote Endpoint", "remote", None)
+    key = ocr_cfg.get("local_model_key", "rapidocr")
+    if key == "custom_hf":
+        return ("Custom HF Model", "local", "custom_hf")
+    meta = OCR_MODELS_BY_KEY.get(key, OCR_MODELS_BY_KEY["rapidocr"])
+    return (meta["name"], "local", meta["key"])
+
+
+def get_drag_menu_ocr_choices(ocr_cfg: Dict[str, Any]) -> List[Tuple[str, str, Optional[str]]]:
+    """Return [(label, backend, local_key), ...] enabled in settings for the drag menu."""
+    all_items = all_ocr_menu_choices()
+    configured = ocr_cfg.get("drag_menu_models") or []
+    active = get_active_ocr_choice(ocr_cfg)
+    if not configured:
+        return [(label, backend, local_key) for _cid, label, backend, local_key in all_items]
+    allowed = set(configured)
+    selected = [
+        (label, backend, local_key)
+        for cid, label, backend, local_key in all_items
+        if cid in allowed
+    ]
+    if active not in selected:
+        selected.insert(0, active)
+    return selected
+
 HOTKEY_DEFINITIONS: List[Tuple[str, str, str]] = [
     ("fullscreen_clipboard", "Fullscreen -> Clipboard (Direct)", "ctrl+alt+1"),
     ("fullscreen_stack", "Fullscreen -> Virtual Stack", "ctrl+alt+shift+1"),
@@ -166,6 +211,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "llama_projector_path": "",
         "llama_gpu_layers": 0,
         "llama_context_size": 8192,
+        "llama_keep_loaded": True,
+        "llama_keep_alive_s": 0,  # 0 = indefinite
+        "drag_menu_models": [],  # empty = all available OCR options
         "remote_preset": "openai_compat",  # openai_compat | ollama | custom_json
         "remote_url": "http://localhost:11434/v1/chat/completions",
         "remote_api_key": "",

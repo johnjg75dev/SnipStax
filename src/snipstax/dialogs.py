@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import time
 from typing import Any, Callable, List, Optional
 
 import tkinter as tk
@@ -17,6 +18,96 @@ from snipstax.deps import Image, ImageTk
 from snipstax.paths import APP_NAME
 from snipstax.stack import StackItem, VirtualStackManager
 from snipstax.win32 import set_clipboard_text
+
+
+class OCRProgressDialog:
+    """Small live progress dialog showing model name, phase, elapsed time, and tokens generated."""
+
+    def __init__(self, root: tk.Tk, model_label: str):
+        self.root = root
+        self._closed = False
+        self._t0 = time.perf_counter()
+        self._tokens = 0
+        self._tick_id: Optional[str] = None
+
+        self.win = tk.Toplevel(root)
+        self.win.title(f"{APP_NAME} - Running OCR")
+        self.win.resizable(False, False)
+        self.win.attributes("-topmost", True)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+
+        wrap = ttk.Frame(self.win, padding=(16, 12))
+        wrap.pack(fill="both", expand=True)
+
+        self.model_var = tk.StringVar(master=self.win, value=f"Model: {model_label}")
+        self.status_var = tk.StringVar(master=self.win, value="Initializing OCR...")
+        self.tokens_var = tk.StringVar(master=self.win, value="Tokens generated: 0   |   0.0s")
+
+        ttk.Label(wrap, textvariable=self.model_var, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        ttk.Label(wrap, textvariable=self.status_var, font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 6))
+
+        self.progress = ttk.Progressbar(wrap, mode="indeterminate", length=330)
+        self.progress.pack(fill="x", pady=(0, 6))
+        self.progress.start(14)
+
+        ttk.Label(wrap, textvariable=self.tokens_var, font=("Segoe UI", 8)).pack(anchor="w")
+
+        self.win.update_idletasks()
+        w = max(360, self.win.winfo_reqwidth())
+        h = self.win.winfo_reqheight()
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        self.win.geometry(f"{w}x{h}+{max(20, sw - w - 24)}+{max(20, sh - h - 72)}")
+        self.win.lift()
+        self._schedule_tick()
+
+    def _schedule_tick(self) -> None:
+        if self._closed:
+            return
+        try:
+            if not self.win.winfo_exists():
+                return
+            dt = time.perf_counter() - self._t0
+            self.tokens_var.set(f"Tokens generated: {self._tokens}   |   {dt:.1f}s")
+            self._tick_id = self.win.after(150, self._schedule_tick)
+        except tk.TclError:
+            pass
+
+    def update_progress(self, status: str, tokens: int) -> None:
+        if self._closed:
+            return
+        try:
+            if not self.win.winfo_exists():
+                return
+            if status:
+                self.status_var.set(status)
+            if tokens >= 0:
+                self._tokens = max(self._tokens, int(tokens))
+            dt = time.perf_counter() - self._t0
+            self.tokens_var.set(f"Tokens generated: {self._tokens}   |   {dt:.1f}s")
+        except tk.TclError:
+            pass
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._tick_id is not None and self.win.winfo_exists():
+                self.win.after_cancel(self._tick_id)
+        except Exception:
+            pass
+        try:
+            self.progress.stop()
+        except Exception:
+            pass
+        try:
+            if self.win.winfo_exists():
+                self.win.destroy()
+        except Exception:
+            pass
+
+
 class OCRResultWindow:
     """Interactive OCR viewer with copy, .txt save, preview thumbnail, and live model switcher."""
 

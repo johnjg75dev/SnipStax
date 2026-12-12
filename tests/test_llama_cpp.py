@@ -104,3 +104,134 @@ def test_llama_native_opt_in_end_to_end(settings_mgr, normal_image):
     cfg.update({"prompt": "Describe the image briefly.", "max_new_tokens": 32})
     text, label = OCREngine(settings_mgr)._run_llama_cpp(normal_image, cfg)
     assert text and "llama.cpp" in label
+
+
+def test_llama_persistent_worker_keep_alive_and_progress(settings_mgr, normal_image, monkeypatch):
+    import io
+    import time as time_mod
+    import snipstax.ocr as ocr
+
+    spawned = []
+
+    class FakeProc:
+        def __init__(self, *args, **kwargs):
+            self.alive = True
+            self.terminated = False
+            self.out_lines = []
+            self.stdin = self
+            self.stdout = self
+            spawned.append(self)
+
+        def write(self, data):
+            req = json.loads(data)
+            if req.get("cmd") == "quit":
+                self.alive = False
+                return
+            self.out_lines.extend([
+                json.dumps({"event": "status", "status": "Loading..."}) + "\n",
+                json.dumps({"event": "token", "tokens": 1}) + "\n",
+                json.dumps({"event": "token", "tokens": 2}) + "\n",
+                json.dumps({"event": "done", "text": "persistent ok"}) + "\n",
+            ])
+
+        def flush(self):
+            pass
+
+        def close(self):
+            self.alive = False
+
+        def readline(self):
+            return self.out_lines.pop(0) if self.out_lines else ""
+
+        def poll(self):
+            return None if self.alive else 0
+
+        def wait(self, timeout=None):
+            self.alive = False
+            return 0
+
+        def terminate(self):
+            self.terminated = True
+            self.alive = False
+
+    monkeypatch.setattr(ocr.subprocess, "Popen", FakeProc)
+    engine = ocr.OCREngine(settings_mgr)
+    progress = []
+    cfg = {
+        "llama_dll_folder": "C:/dlls",
+        "llama_model_path": "C:/vision.gguf",
+        "llama_projector_path": "C:/mmproj.gguf",
+        "llama_keep_loaded": True,
+        "llama_keep_alive_s": 0,
+    }
+    text1, _ = engine._run_llama_cpp(normal_image, cfg, on_progress=lambda s, n: progress.append((s, n)))
+    text2, _ = engine._run_llama_cpp(normal_image, cfg)
+    assert text1 == "persistent ok" and text2 == "persistent ok"
+    assert len(spawned) == 1  # reused across calls
+    assert engine.is_model_loaded() is True
+    assert ("Generating text...", 2) in progress
+    engine.unload()
+    assert engine.is_model_loaded() is False
+
+    # Timed keep-alive unloads automatically after expiration
+    timers = []
+    orig_timer = ocr.threading.Timer
+
+    class FakeTimer:
+        def __init__(self, interval, fn, args=()):
+            self.interval = interval
+            self.fn = fn
+            self.args = args
+            self.cancelled = False
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            self.cancelled = True
+
+    monkeypatch.setattr(ocr.threading, "Timer", lambda interval, fn, args=(): FakeTimer(interval, fn, args))
+    cfg["llama_keep_alive_s"] = 120
+    engine._run_llama_cpp(normal_image, cfg)
+    assert any(t.interval == 120 for t in timers)
+    keep_timer = [t for t in timers if t.interval == 120][-1]
+    keep_timer.fn(*keep_timer.args)
+    assert engine.is_model_loaded() is False
+
+
+def test_llama_worker_serve_mode(tmp_path, normal_image, monkeypatch):
+    import io
+    import sys
+    from snipstax import llama_native, llama_worker
+
+    img_path = tmp_path / "shot.png"
+    normal_image.save(img_path)
+
+    closed = []
+
+    class FakeSession:
+        def __init__(self, *args):
+            pass
+
+        def infer(self, image, prompt, max_tokens, on_token=None):
+            if on_token:
+                on_token(1)
+                on_token(2)
+            return "served text"
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(llama_native, "LlamaVisionSession", FakeSession)
+    req_line = json.dumps({"dll_dir": "d", "model_path": "m", "projector_path": "p", "image_path": str(img_path)})
+    quit_line = json.dumps({"cmd": "quit"})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(req_line + "\n" + quit_line + "\n"))
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+
+    assert llama_worker.serve() == 0
+    events = [json.loads(ln) for ln in out.getvalue().strip().splitlines()]
+    assert any(e.get("event") == "token" and e.get("tokens") == 2 for e in events)
+    assert any(e.get("event") == "done" and e.get("text") == "served text" for e in events)
+    assert closed == [True]

@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 import ipaddress
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from snipstax.config import OCR_MODELS_BY_KEY, SettingsManager
 from snipstax.deps import Image
@@ -91,22 +91,90 @@ def _doctags_to_clean_text(raw: str) -> str:
     return cleaned.strip() or raw.strip()
 
 
+class _TokenCountStreamer:
+    """Minimal transformers streamer that reports generated token counts."""
+
+    def __init__(self, on_progress: Optional[Callable[[str, int], None]]):
+        self._on_progress = on_progress
+        self._seen_prompt = False
+        self.count = 0
+
+    def put(self, value: Any) -> None:
+        if not self._seen_prompt:
+            self._seen_prompt = True
+            return
+        n = int(value.shape[-1]) if hasattr(value, "shape") and getattr(value, "shape", ()) else 1
+        self.count += max(1, n)
+        if self._on_progress is not None:
+            self._on_progress("Generating text...", self.count)
+
+    def end(self) -> None:
+        pass
+
+
 class OCREngine:
     def __init__(self, settings_mgr: SettingsManager):
         self.settings_mgr = settings_mgr
         self._lock = threading.RLock()
         self._loaded_signature: Optional[Tuple[str, str, str, bool]] = None
         self._loaded_bundle: Any = None  # ("rapidocr", engine) or ("hf", backend, model, processor, device, dtype)
+        self._llama_lock = threading.RLock()
+        self._llama_proc: Optional[subprocess.Popen] = None
+        self._llama_sig: Optional[Tuple[str, str, str, int, int]] = None
+        self._llama_timer: Optional[threading.Timer] = None
+        self._llama_timer_gen = 0
 
     def is_model_loaded(self) -> bool:
         with self._lock:
-            return self._loaded_bundle is not None
+            if self._loaded_bundle is not None:
+                return True
+        with self._llama_lock:
+            return self._llama_proc is not None and self._llama_proc.poll() is None
 
     def loaded_label(self) -> str:
         with self._lock:
-            if not self._loaded_signature:
-                return "None"
-            return self._loaded_signature[0]
+            if self._loaded_signature:
+                return self._loaded_signature[0]
+        with self._llama_lock:
+            if self._llama_proc is not None and self._llama_proc.poll() is None and self._llama_sig:
+                return f"llama.cpp ({Path(self._llama_sig[1]).name})"
+        return "None"
+
+    def _cancel_llama_timer(self) -> None:
+        if self._llama_timer is not None:
+            try:
+                self._llama_timer.cancel()
+            except Exception:
+                pass
+            self._llama_timer = None
+
+    def _unload_llama_locked(self) -> None:
+        self._cancel_llama_timer()
+        self._llama_timer_gen += 1
+        proc = self._llama_proc
+        self._llama_proc = None
+        self._llama_sig = None
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                    proc.stdin.flush()
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+    def _unload_llama_if_gen(self, gen: int) -> None:
+        with self._llama_lock:
+            if self._llama_timer_gen == gen:
+                log("Unloading idle llama.cpp OCR worker after keep-alive timeout.")
+                self._unload_llama_locked()
 
     def unload(self) -> None:
         with self._lock:
@@ -121,12 +189,15 @@ class OCREngine:
                         torch.cuda.empty_cache()
                 except Exception:
                     pass
+        with self._llama_lock:
+            self._unload_llama_locked()
 
     def run_ocr(
         self,
         image: Image.Image,
         override_backend: Optional[str] = None,
         override_local_key: Optional[str] = None,
+        on_progress: Optional[Callable[[str, int], None]] = None,
     ) -> Tuple[str, str, float]:
         """Returns (extracted_text, model_display_name, elapsed_seconds)."""
         cfg = self.settings_mgr.get()
@@ -135,11 +206,17 @@ class OCREngine:
         t0 = time.perf_counter()
 
         if backend == "remote":
-            text, label = self._run_remote(image, ocr_cfg)
+            if on_progress is not None:
+                text, label = self._run_remote(image, ocr_cfg, on_progress=on_progress)
+            else:
+                text, label = self._run_remote(image, ocr_cfg)
             return text, label, time.perf_counter() - t0
 
         if backend == "llama_cpp":
-            text, label = self._run_llama_cpp(image, ocr_cfg)
+            if on_progress is not None:
+                text, label = self._run_llama_cpp(image, ocr_cfg, on_progress=on_progress)
+            else:
+                text, label = self._run_llama_cpp(image, ocr_cfg)
             return text, label, time.perf_counter() - t0
         if backend != "local":
             raise ValueError(f"Unknown OCR backend: {backend}")
@@ -148,13 +225,25 @@ class OCREngine:
         meta = OCR_MODELS_BY_KEY.get(model_key, OCR_MODELS_BY_KEY["rapidocr"])
 
         if meta["backend"] == "rapidocr":
-            text = self._run_rapidocr(image, ocr_cfg.get("keep_loaded", True))
+            keep = ocr_cfg.get("keep_loaded", True)
+            if on_progress is not None:
+                text = self._run_rapidocr(image, keep, on_progress=on_progress)
+            else:
+                text = self._run_rapidocr(image, keep)
             return text, meta["name"], time.perf_counter() - t0
 
-        text, label = self._run_transformers_local(image, meta, ocr_cfg)
+        if on_progress is not None:
+            text, label = self._run_transformers_local(image, meta, ocr_cfg, on_progress=on_progress)
+        else:
+            text, label = self._run_transformers_local(image, meta, ocr_cfg)
         return text, label, time.perf_counter() - t0
 
-    def _run_llama_cpp(self, image: Image.Image, cfg: Dict[str, Any]) -> Tuple[str, str]:
+    def _run_llama_cpp(
+        self,
+        image: Image.Image,
+        cfg: Dict[str, Any],
+        on_progress: Optional[Callable[[str, int], None]] = None,
+    ) -> Tuple[str, str]:
         paths = {"dll_dir": cfg.get("llama_dll_folder", ""), "model_path": cfg.get("llama_model_path", ""),
                  "projector_path": cfg.get("llama_projector_path", "")}
         if not all(str(value).strip() for value in paths.values()):
@@ -163,6 +252,17 @@ class OCREngine:
         context_size = int(cfg.get("llama_context_size", 8192))
         if not -1 <= gpu_layers <= 999 or not 1024 <= context_size <= 131072:
             raise ValueError("llama.cpp GPU layers must be -1 to 999 and context size must be 1024 to 131072.")
+
+        keep_loaded = bool(cfg.get("llama_keep_loaded", False))
+        keep_alive_s = max(0, int(cfg.get("llama_keep_alive_s", 0)))
+        if keep_loaded:
+            return self._run_llama_cpp_persistent(image, paths, cfg, gpu_layers, context_size, keep_alive_s, on_progress)
+
+        with self._llama_lock:
+            self._unload_llama_locked()
+
+        if on_progress is not None:
+            on_progress("Running llama.cpp OCR...", 0)
         with tempfile.TemporaryDirectory(prefix="snipstax-llama-") as folder:
             directory = Path(folder)
             image_path, request_path, response_path = (directory / n for n in ("image.png", "request.json", "response.json"))
@@ -192,8 +292,121 @@ class OCREngine:
                 raise RuntimeError(response.get("error", f"llama.cpp worker failed (code {result.returncode})."))
             return str(response.get("text", "")), f"llama.cpp ({Path(paths['model_path']).name})"
 
+    def _run_llama_cpp_persistent(
+        self,
+        image: Image.Image,
+        paths: Dict[str, Any],
+        cfg: Dict[str, Any],
+        gpu_layers: int,
+        context_size: int,
+        keep_alive_s: int,
+        on_progress: Optional[Callable[[str, int], None]],
+    ) -> Tuple[str, str]:
+        sig = (str(paths["dll_dir"]), str(paths["model_path"]), str(paths["projector_path"]), gpu_layers, context_size)
+        with self._llama_lock:
+            self._cancel_llama_timer()
+            self._llama_timer_gen += 1
+
+            if self._llama_proc is not None and (self._llama_proc.poll() is not None or self._llama_sig != sig):
+                self._unload_llama_locked()
+
+            if self._llama_proc is None:
+                if on_progress is not None:
+                    on_progress("Starting llama.cpp worker...", 0)
+                if getattr(sys, "frozen", False):
+                    command = [sys.executable, "--llama-ocr-worker", "--serve"]
+                else:
+                    command = [sys.executable, str(Path(__file__).with_name("llama_worker.py")), "--serve"]
+                self._llama_proc = subprocess.Popen(
+                    command,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                self._llama_sig = sig
+
+            proc = self._llama_proc
+            assert proc.stdin is not None and proc.stdout is not None
+
+            with tempfile.TemporaryDirectory(prefix="snipstax-llama-") as folder:
+                image_path = Path(folder) / "image.png"
+                _prepare_ocr_image(image, min_side=24, max_side=2400).save(image_path, format="PNG")
+                request = {
+                    **paths,
+                    "image_path": str(image_path),
+                    "prompt": cfg.get("prompt") or "Extract all visible text accurately.",
+                    "max_tokens": int(cfg.get("max_new_tokens", 2048)),
+                    "gpu_layers": gpu_layers,
+                    "context_size": context_size,
+                }
+
+                timed_out = False
+
+                def _kill_on_timeout():
+                    nonlocal timed_out
+                    timed_out = True
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+                watchdog = threading.Timer(600.0, _kill_on_timeout)
+                watchdog.daemon = True
+                watchdog.start()
+                try:
+                    proc.stdin.write(json.dumps(request) + "\n")
+                    proc.stdin.flush()
+                    while True:
+                        raw_line = proc.stdout.readline()
+                        if not raw_line:
+                            if timed_out:
+                                self._unload_llama_locked()
+                                raise RuntimeError("llama.cpp OCR timed out after 10 minutes.")
+                            code = proc.poll()
+                            self._unload_llama_locked()
+                            raise RuntimeError(
+                                f"llama.cpp worker exited unexpectedly (code {code}). Check DLL compatibility and model files."
+                            )
+                        try:
+                            msg = json.loads(raw_line)
+                        except ValueError:
+                            continue
+                        ev = msg.get("event")
+                        if ev == "status" and on_progress is not None:
+                            on_progress(str(msg.get("status", "Running llama.cpp...")), 0)
+                        elif ev == "token" and on_progress is not None:
+                            on_progress("Generating text...", int(msg.get("tokens", 0)))
+                        elif ev == "error":
+                            raise RuntimeError(str(msg.get("error", "llama.cpp worker failed.")))
+                        elif ev == "done":
+                            text = str(msg.get("text", ""))
+                            break
+                finally:
+                    watchdog.cancel()
+
+            if keep_alive_s > 0:
+                gen = self._llama_timer_gen
+                timer = threading.Timer(keep_alive_s, self._unload_llama_if_gen, args=(gen,))
+                timer.daemon = True
+                timer.start()
+                self._llama_timer = timer
+
+            return text, f"llama.cpp ({Path(paths['model_path']).name})"
+
     # --- RapidOCR (ONNX, Tiny CPU) ---
-    def _run_rapidocr(self, image: Image.Image, keep_loaded: bool) -> str:
+    def _run_rapidocr(
+        self,
+        image: Image.Image,
+        keep_loaded: bool,
+        on_progress: Optional[Callable[[str, int], None]] = None,
+    ) -> str:
+        if on_progress is not None:
+            on_progress("Running RapidOCR...", 0)
         try:
             import numpy as np
         except ImportError as exc:
@@ -375,7 +588,11 @@ class OCREngine:
         return bundle, torch
 
     def _run_transformers_local(
-        self, image: Image.Image, meta: Dict[str, str], ocr_cfg: Dict[str, Any]
+        self,
+        image: Image.Image,
+        meta: Dict[str, str],
+        ocr_cfg: Dict[str, Any],
+        on_progress: Optional[Callable[[str, int], None]] = None,
     ) -> Tuple[str, str]:
         is_custom = meta["key"] == "custom_hf"
         repo_id = (ocr_cfg.get("custom_hf_model_id", "") if is_custom else meta["repo_id"]).strip()
@@ -387,10 +604,17 @@ class OCREngine:
         prep = _prepare_ocr_image(image, min_side=48, max_side=2048)
 
         with self._lock:
+            if on_progress is not None:
+                on_progress(f"Loading {repo_id}...", 0)
             bundle, torch = self._load_transformers_bundle(repo_id, backend_kind, ocr_cfg)
             _, _, model, processor, device, dtype = bundle
             model_device = getattr(model, "device", device)
             model_dtype = getattr(model, "dtype", dtype)
+            if on_progress is not None:
+                on_progress("Generating text...", 0)
+            gen_extra: Dict[str, Any] = {}
+            if on_progress is not None:
+                gen_extra["streamer"] = _TokenCountStreamer(on_progress)
 
             with torch.inference_mode():
                 if backend_kind == "transformers_got_ocr":
@@ -402,6 +626,7 @@ class OCREngine:
                         tokenizer=processor.tokenizer,
                         stop_strings="",
                         max_new_tokens=max_tokens,
+                        **gen_extra,
                     )
                     prompt_len = inputs["input_ids"].shape[1]
                     text = processor.decode(gen_ids[0, prompt_len:], skip_special_tokens=True)
@@ -410,7 +635,7 @@ class OCREngine:
                     messages = [{"role": "user", "content": [{"type": "image", "image": prep}]}]
                     inputs = self._apply_chat_inputs(processor, messages, prep)
                     inputs = self._move_inputs(inputs, model_device, model_dtype)
-                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False, **gen_extra)
                     prompt_len = inputs["input_ids"].shape[1]
                     text = processor.decode(gen_ids[0, prompt_len:], skip_special_tokens=True)
 
@@ -428,7 +653,7 @@ class OCREngine:
                     inputs = self._apply_chat_inputs(processor, messages, prep)
                     inputs.pop("token_type_ids", None)
                     inputs = self._move_inputs(inputs, model_device, model_dtype)
-                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False, **gen_extra)
                     prompt_len = inputs["input_ids"].shape[1]
                     text = processor.decode(gen_ids[0, prompt_len:], skip_special_tokens=True)
 
@@ -446,7 +671,7 @@ class OCREngine:
                     prompt = processor.apply_chat_template(messages, add_generation_prompt=True)
                     inputs = processor(text=prompt, images=[prep], return_tensors="pt")
                     inputs = self._move_inputs(inputs, model_device, model_dtype)
-                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False, **gen_extra)
                     prompt_len = inputs["input_ids"].shape[1]
                     raw_doc = processor.batch_decode(gen_ids[:, prompt_len:], skip_special_tokens=False)[0]
                     raw_doc = raw_doc.replace("<end_of_utterance>", "").replace("<|end_of_text|>", "").strip()
@@ -473,7 +698,7 @@ class OCREngine:
                     inputs = self._apply_chat_inputs(processor, messages, prep)
                     inputs.pop("token_type_ids", None)
                     inputs = self._move_inputs(inputs, model_device, model_dtype)
-                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+                    gen_ids = model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False, **gen_extra)
                     prompt_len = inputs["input_ids"].shape[1]
                     text = processor.batch_decode(
                         gen_ids[:, prompt_len:],
@@ -524,7 +749,12 @@ class OCREngine:
         return moved
 
     # --- Remote Endpoint (Zero Extra Dependencies via stdlib urllib) ---
-    def _run_remote(self, image: Image.Image, ocr_cfg: Dict[str, Any]) -> Tuple[str, str]:
+    def _run_remote(
+        self,
+        image: Image.Image,
+        ocr_cfg: Dict[str, Any],
+        on_progress: Optional[Callable[[str, int], None]] = None,
+    ) -> Tuple[str, str]:
         url = (ocr_cfg.get("remote_url") or "").strip()
         if not url:
             raise ValueError("Remote OCR Endpoint URL is empty in OCR Settings.")
@@ -601,6 +831,8 @@ class OCREngine:
             headers=headers,
             method="POST",
         )
+        if on_progress is not None:
+            on_progress(f"Sending image to {model_name}...", 0)
         try:
             with _open_remote(req, timeout=timeout_s) as resp:
                 raw_body = resp.read().decode("utf-8", errors="replace")

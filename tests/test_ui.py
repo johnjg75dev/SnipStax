@@ -448,3 +448,179 @@ def test_build_tray_icon_uses_asset_base():
     assert asset is not None  # asset ships with the repo
     img = build_tray_icon_image(0)
     assert img.size == (64, 64)
+
+
+def test_color_wheel_helpers():
+    from snipstax.overlay import build_color_wheel_image, color_at_wheel_point
+
+    wheel = build_color_wheel_image(64, 1.0)
+    assert wheel.size == (64, 64) and wheel.mode == "RGBA"
+    assert color_at_wheel_point(0, 0, 64, 1.0) is None
+    picked = color_at_wheel_point(48, 32, 64, 1.0)
+    assert picked is not None and picked.startswith("#") and len(picked) == 7
+
+
+def test_overlay_menu_mode_hides_top_hud_and_supports_ocr_override(normal_image):
+    from snipstax.overlay import SnipOverlay
+
+    class FakeCanvas:
+        def __init__(self):
+            self.deleted = []
+            self.created = []
+
+        def delete(self, *tags):
+            self.deleted.extend(tags)
+
+        def create_image(self, *args, **kwargs):
+            pass
+
+        def create_rectangle(self, *args, **kwargs):
+            pass
+
+        def create_line(self, *args, **kwargs):
+            pass
+
+        def create_oval(self, *args, **kwargs):
+            pass
+
+        def create_window(self, *args, **kwargs):
+            self.created.append(kwargs.get("tags"))
+
+        def tag_raise(self, *args):
+            pass
+
+        def configure(self, **kwargs):
+            pass
+
+    snip = SnipOverlay.__new__(SnipOverlay)
+    snip.show_action_bar = True
+    snip.edit_after_capture = False
+    snip._editing = False
+    snip._finished = False
+    snip._sel_box = (10, 10, 60, 60)
+    snip.full_img = normal_image
+    snip.hud = None
+    snip._mode_buttons = {}
+    snip.selected_ocr_override = None
+    snip.canvas = FakeCanvas()
+    routed = []
+    snip.on_complete = lambda img, mode: routed.append((img, mode, snip.selected_ocr_override))
+    snip._cleanup = lambda: None
+    snip._ocr_dropdown = None
+    snip._color_wheel_win = None
+
+    snip._run_ocr_with_choice(("llama.cpp GGUF", "llama_cpp", None))
+    assert len(routed) == 1
+    assert routed[0][1] == "ocr"
+    assert routed[0][2] == ("llama_cpp", None)
+
+
+def test_overlay_inline_editor_brush_shape_eraser_undo_redo(normal_image):
+    from snipstax.overlay import SnipOverlay
+
+    class FakeCanvas:
+        def delete(self, *tags): pass
+        def create_image(self, *args, **kwargs): pass
+        def create_rectangle(self, *args, **kwargs): pass
+        def create_line(self, *args, **kwargs): pass
+        def create_oval(self, *args, **kwargs): pass
+        def create_window(self, *args, **kwargs): pass
+        def tag_raise(self, *args): pass
+        def configure(self, **kwargs): pass
+
+    snip = SnipOverlay.__new__(SnipOverlay)
+    snip.show_action_bar = True
+    snip.edit_after_capture = False
+    snip._finished = False
+    snip._sel_box = (0, 0, 60, 60)
+    snip.full_img = normal_image
+    snip.win = None
+    snip.canvas = FakeCanvas()
+    snip._action_bar = None
+    snip._ocr_dropdown = None
+    snip._color_wheel_win = None
+    snip._edit_tool = "rect"
+    snip._edit_filled = True
+    snip._edit_color = "#ff0000"
+    snip._edit_width = 4
+    snip._edit_drawing = False
+    snip._edit_points = []
+    snip._edit_start = None
+    snip._edit_tool_btns = {}
+    snip._edit_swatch_btns = {}
+    snip._edit_fill_btn = None
+    snip._edit_size_lbl = None
+    snip._edit_wheel_btn = None
+    snip._show_edit_bar = lambda *args: None
+    routed = []
+    snip.on_complete = lambda img, mode: routed.append((img, mode))
+    snip._cleanup = lambda: None
+
+    # Mock ImageTk.PhotoImage since win=None in headless unit test
+    import snipstax.overlay as ov_mod
+    orig_photo = ov_mod.ImageTk.PhotoImage
+    ov_mod.ImageTk.PhotoImage = lambda img, **kw: None
+    try:
+        snip._edit_selection()
+        assert snip._editing is True
+        assert snip._edit_doc is not None
+
+        coords = iter([(10, 10), (40, 40), (25, 25), (25, 25)])
+        snip._edit_local_xy = lambda: next(coords)
+        snip._edit_on_press()
+        snip._edit_on_release()
+        assert snip._edit_doc.render().getpixel((25, 25)) == (255, 0, 0)
+
+        snip._set_edit_tool("eraser")
+        snip._edit_width = 12
+        snip._edit_on_press()
+        snip._edit_on_release()
+        assert snip._edit_doc.render().getpixel((25, 25)) == normal_image.getpixel((25, 25))
+
+        snip._edit_undo()
+        assert snip._edit_doc.render().getpixel((25, 25)) == (255, 0, 0)
+        snip._edit_redo()
+        assert snip._edit_doc.render().getpixel((25, 25)) == normal_image.getpixel((25, 25))
+
+        snip._finish_with_mode("clipboard")
+        assert len(routed) == 1 and routed[0][1] == "clipboard"
+    finally:
+        ov_mod.ImageTk.PhotoImage = orig_photo
+
+
+def test_settings_llama_keep_alive_and_drag_models(tk_root, settings_mgr):
+    from types import SimpleNamespace
+    from snipstax.settings_ui import SettingsWindow
+
+    win = SettingsWindow(tk_root, settings_mgr, SimpleNamespace(stop_recording_hotkey=lambda: None),
+                         SimpleNamespace(), lambda: None, lambda: None)
+    try:
+        assert win.llama_keep_alive_combo.instate(["disabled"])
+        win.ocr_backend_var.set("llama_cpp")
+        assert not win.llama_keep_alive_combo.instate(["disabled"])
+        win.llama_keep_loaded_var.set(False)
+        assert win.llama_keep_alive_combo.instate(["disabled"])
+        win.llama_keep_loaded_var.set(True)
+        win.llama_keep_alive_var.set("5 minutes after last use")
+        win.drag_menu_model_vars["remote"].set(False)
+        win._save_and_apply()
+        saved = settings_mgr.get()["ocr"]
+        assert saved["llama_keep_loaded"] is True
+        assert saved["llama_keep_alive_s"] == 300
+        assert "remote" not in saved["drag_menu_models"]
+    finally:
+        if win.win.winfo_exists():
+            win._close()
+
+
+def test_ocr_progress_dialog_updates_tokens(tk_root):
+    from snipstax.dialogs import OCRProgressDialog
+
+    dlg = OCRProgressDialog(tk_root, "Granite-Docling")
+    try:
+        dlg.update_progress("Generating text...", 42)
+        assert "Granite-Docling" in dlg.model_var.get()
+        assert dlg.status_var.get() == "Generating text..."
+        assert "Tokens generated: 42" in dlg.tokens_var.get()
+    finally:
+        dlg.close()

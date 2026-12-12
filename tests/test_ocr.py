@@ -383,6 +383,18 @@ def test_engine_lifecycle(tmp_path):
     engine.unload()
     assert engine.is_model_loaded() is False
 
+
+def test_token_count_streamer_reports_tokens():
+    from snipstax.ocr import _TokenCountStreamer
+
+    events = []
+    streamer = _TokenCountStreamer(lambda s, n: events.append((s, n)))
+    streamer.put("prompt_tokens")
+    assert events == []
+    streamer.put("tok1")
+    streamer.put("tok2")
+    assert events == [("Generating text...", 1), ("Generating text...", 2)]
+
 def test_remote_blocks_insecure_non_loopback(tmp_path, normal_image):
     engine = _make_engine(tmp_path)
     with pytest.raises(ValueError, match="Insecure"):

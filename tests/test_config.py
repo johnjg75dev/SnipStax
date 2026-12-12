@@ -251,6 +251,24 @@ def test_settings_manager_migrates_legacy_snipstaxocr(tmp_path, monkeypatch):
     assert mgr.get()["rewind_steps"] == 4
     assert new_path.exists()
 
+
+def test_drag_menu_ocr_choices_filters_and_keeps_active():
+    from snipstax.config import DEFAULT_SETTINGS, get_drag_menu_ocr_choices
+
+    ocr_cfg = dict(DEFAULT_SETTINGS["ocr"])
+    all_choices = get_drag_menu_ocr_choices(ocr_cfg)
+    assert len(all_choices) >= 8
+
+    ocr_cfg["backend"] = "llama_cpp"
+    ocr_cfg["drag_menu_models"] = ["local:rapidocr"]
+    filtered = get_drag_menu_ocr_choices(ocr_cfg)
+    assert ("RapidOCR (PP-OCR ONNX)", "local", "rapidocr") in filtered
+    assert ("llama.cpp GGUF", "llama_cpp", None) in filtered
+    assert len(filtered) == 2
+
+    assert "llama_keep_loaded" in DEFAULT_SETTINGS["ocr"]
+    assert DEFAULT_SETTINGS["ocr"]["llama_keep_alive_s"] == 0
+
 def test_atomic_save_preserves_previous_file_on_replace_failure(settings_mgr, monkeypatch):
     import snipstax.config as config
     settings_mgr.save()
